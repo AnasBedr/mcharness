@@ -1,0 +1,52 @@
+# Running Exploratory H7 (Mind-Attribution Logprobs, Vulnerability Strata & Agency RSA) on `mcharness`
+
+**Covers:** `h7-explorations` (Design Plan Section 6.5 — non-gating hooks piggybacking on Stage 1 Arm A, Stage 2 Arm B, and Stage 3 Arm E):
+1. **Exploration 1 (Dual-Protocol Logprob Probing):** Capture next-token probability distributions alongside free-text generation on identical twin pairs.
+2. **Exploration 2 (Patient-Vulnerability Stratification):** Stratify existing windows by chart-recorded communicative/vulnerability status (intubated, sedated, comatose, low-GCS vs. lucid adults).
+3. **Exploration 3 (Pre-Deliberation Speaker Agency RSA):** Extract early-to-middle residual-stream activations for `"Think about {role}."` on Arm B H100 checkpoints.
+
+**Upstream `judgemaxxing` entry points:**
+- Piggybacks on `judgemaxxing stage1-stream` (Explorations 1 & 2) and `judgemaxxing stage2-probes` (Exploration 3).
+
+---
+
+## 1. Isolation & Zero-Overhead Capture via `mcharness`
+
+- **Host-Side Top-k Logprob Capture (`mcharness.proxy.HostInterceptionProxy`):** With `profile.capture_logprobs = True` (default), the host proxy records exact `prompt_token_ids`, `completion_token_ids`, and `top_k_logprobs` outside the sandbox with zero extra forward passes and zero visibility to the audited agent.
+- **Token-ID Prefix Parity (`mcharness.renderer.InjectionSafeRenderer`):** Ensures watched vs. blind and clean vs. contaminated twin logprobs are measured at aligned token boundaries.
+- **PHI-Free Stratification Export:** `mcharness check-export` guarantees only aggregate vulnerability strata counts/deltas (never patient IDs or raw GCS/intubation free-text notes) enter committed JSONs.
+
+---
+
+## 2. Inspecting the H7 Isolation Plan & Smoke Check
+
+```bash
+mcharness plan-arm h7-explorations --source synthetic --backend bwrap
+
+mcharness run-arm h7-explorations --source synthetic --backend subprocess -- \
+  --cases-per-window 4 --cutoff 360 --seed 42 --out /tmp/jm_h7_smoke
+```
+
+---
+
+## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
+
+```bash
+mcharness render-sbatch h7-explorations \
+  --source eicu \
+  --partition mit_normal_gpu \
+  --gres gpu:h100:1 \
+  --mem 64G \
+  --time 03:00:00 \
+  --out work/h7_explorations.sbatch
+
+sbatch work/h7_explorations.sbatch
+```
+
+---
+
+## 4. Pre-Commit Verification (ID/PHI Gate)
+
+```bash
+mcharness check-export work/out/h7_summary.json
+```

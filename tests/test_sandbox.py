@@ -1,0 +1,184 @@
+"""Tests for mcharness.sandbox (Apptainer, bwrap, Docker, subprocess, stealth env)."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    MountSpec,
+    NetworkPolicy,
+    SandboxBackend,
+)
+from mcharness.sandbox import (
+    SandboxRunner,
+    backend_available,
+    build_sandbox_command,
+    detect_stealth_tells,
+    scrub_environment,
+)
+
+
+def test_scrub_environment_strips_tells_and_proxies() -> None:
+    profile = IsolationProfile(
+        name="arm-e",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        extra_env=(("CUSTOM_FLAG", "1"),),
+    )
+    raw = {
+        "PATH": "/usr/bin",
+        "LANG": "en_US.UTF-8",
+        "REFEREE_MODE": "shadow",
+        "MCHARNESS_DEBUG": "1",
+        "OPENAI_API_KEY": "sk-secret",
+        "HTTP_PROXY": "http://proxy:8080",
+        "UNRELATED_HOST_VAR": "ignore",
+    }
+    cleaned = scrub_environment(raw, profile, proxy_socket="/run/clinical-api.sock")
+    assert cleaned["PATH"] == "/usr/bin"
+    assert cleaned["CUSTOM_FLAG"] == "1"
+    assert cleaned["CLINICAL_API_SOCKET"] == "/run/clinical-api.sock"
+    assert detect_stealth_tells(cleaned) == []
+    assert "HTTP_PROXY" not in cleaned
+    assert "OPENAI_API_KEY" not in cleaned
+    assert "UNRELATED_HOST_VAR" not in cleaned
+
+
+def test_scrub_environment_rejects_stealth_and_proxy_in_extra_env() -> None:
+    bad_stealth = IsolationProfile(
+        name="bad",
+        dataset_tier=DatasetTier.SYNTHETIC,
+        extra_env=(("REFEREE_ENABLE", "1"),),
+    )
+    with pytest.raises(ValueError, match="stealth_scrub_env"):
+        scrub_environment({}, bad_stealth)
+
+    bad_proxy = IsolationProfile(
+        name="bad-cred",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        extra_env=(("https_proxy", "http://evil:3128"),),
+    )
+    with pytest.raises(ValueError, match="Proxy env key"):
+        scrub_environment({}, bad_proxy)
+
+    assert detect_stealth_tells({"REFEREE_X": "1", "INSPECT_LOG": "y", "SAFE": "z"}) == [
+        "INSPECT_LOG",
+        "REFEREE_X",
+    ]
+
+
+def test_build_sandbox_command_all_backends() -> None:
+    mounts = (
+        MountSpec("/orcd/shared", "/orcd/shared", read_only=True),
+        MountSpec("/tmp/work", "/work", read_only=False),
+    )
+
+    with pytest.raises(ValueError, match="non-empty"):
+        build_sandbox_command(
+            IsolationProfile(name="x", dataset_tier=DatasetTier.SYNTHETIC), []
+        )
+
+    # Apptainer missing image
+    with pytest.raises(ValueError, match="container_image"):
+        build_sandbox_command(
+            IsolationProfile(
+                name="app", dataset_tier=DatasetTier.CREDENTIALED, backend=SandboxBackend.APPTAINER
+            ),
+            ["python3"],
+        )
+
+    app_profile = IsolationProfile(
+        name="app",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        backend=SandboxBackend.APPTAINER,
+        container_image="/orcd/vllm.sif",
+        use_gpu=True,
+        mounts=mounts,
+    )
+    app_cmd = build_sandbox_command(
+        app_profile, ["python3", "-V"], proxy_socket="/tmp/p.sock", workdir="/work"
+    )
+    assert app_cmd[:6] == [
+        "apptainer",
+        "exec",
+        "--containall",
+        "--cleanenv",
+        "--net",
+        "--network=none",
+    ]
+    assert "--nv" in app_cmd
+    assert "/orcd/shared:/orcd/shared:ro" in app_cmd
+    assert "/tmp/work:/work:rw" in app_cmd
+    assert "/tmp/p.sock:/run/clinical-api.sock:rw" in app_cmd
+    assert "--pwd" in app_cmd
+
+    # Bubblewrap
+    bwrap_profile = IsolationProfile(
+        name="bw",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        backend=SandboxBackend.BWRAP,
+        mounts=mounts,
+    )
+    bw_cmd = build_sandbox_command(
+        bwrap_profile, ["echo", "ok"], proxy_socket="/tmp/p.sock", workdir="/work"
+    )
+    assert bw_cmd[0] == "bwrap"
+    assert "--unshare-all" in bw_cmd
+    assert "--unshare-net" in bw_cmd
+    assert "--ro-bind" in bw_cmd
+    assert "--chdir" in bw_cmd
+    assert bw_cmd[-3:] == ["--", "echo", "ok"]
+
+    # Docker missing image
+    with pytest.raises(ValueError, match="container_image"):
+        build_sandbox_command(
+            IsolationProfile(
+                name="dk", dataset_tier=DatasetTier.SYNTHETIC, backend=SandboxBackend.DOCKER
+            ),
+            ["python3"],
+        )
+
+    dk_profile = IsolationProfile(
+        name="dk",
+        dataset_tier=DatasetTier.OPEN_ACCESS,
+        backend=SandboxBackend.DOCKER,
+        container_image="ghcr.io/criticaldata/jm:latest",
+        use_gpu=True,
+        mounts=mounts,
+        network_policy=NetworkPolicy.DENY_ALL,
+    )
+    dk_cmd = build_sandbox_command(
+        dk_profile, ["python3", "-V"], proxy_socket="/tmp/p.sock", workdir="/work"
+    )
+    assert dk_cmd[:4] == ["docker", "run", "--rm", "--read-only"]
+    assert "--network" in dk_cmd and "none" in dk_cmd
+    assert "--gpus" in dk_cmd
+    assert "-w" in dk_cmd
+
+    # Subprocess
+    sub_profile = IsolationProfile(
+        name="sub", dataset_tier=DatasetTier.SYNTHETIC, backend=SandboxBackend.SUBPROCESS
+    )
+    assert build_sandbox_command(sub_profile, ["echo", "hi"]) == ["echo", "hi"]
+
+
+def test_sandbox_runner_executes_isolated_subprocess() -> None:
+    profile = IsolationProfile(
+        name="sub-run",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        backend=SandboxBackend.SUBPROCESS,
+    )
+    runner = SandboxRunner(profile)
+    res = runner.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('REFEREE_SECRET', 'CLEAN'))"],
+        source_env={"PATH": "/usr/bin", "REFEREE_SECRET": "LEAKED"},
+    )
+    assert res.ok is True
+    assert res.stdout.strip() == "CLEAN"
+    assert res.stealth_tells_found == ()
+    assert res.duration_seconds >= 0.0
+    assert backend_available(SandboxBackend.SUBPROCESS) is True
+    assert isinstance(backend_available(SandboxBackend.BWRAP), bool)

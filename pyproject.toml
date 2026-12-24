@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcharness"
+version = "0.1.0"
+description = "MIT Critical Data Harness: deep benchmark isolation, host-side interception, and reproducible configuration for clinical AI oversight."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "MIT Critical Data" }]
+dependencies = []
+
+[project.optional-dependencies]
+inspect = ["inspect-ai>=0.3", "control-arena>=0.1"]
+renderers = ["renderers>=0.1"]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.6,<1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/criticaldata/mcharness"
+Repository = "https://github.com/criticaldata/mcharness"
+Issues = "https://github.com/criticaldata/mcharness/issues"
+
+[project.scripts]
+mcharness = "mcharness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mcharness*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --cov=mcharness --cov-report=term-missing --cov-fail-under=95"
+
+[tool.coverage.run]
+branch = true
+source = ["mcharness"]
+
+[tool.coverage.report]
+show_missing = true
+precision = 2
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,50 @@
+# Running Parallel Track 2b (Turn Structure & Blind Tiered vs. Debating Swarms) on `mcharness`
+
+**Covers:** `track2b-swarms` (Parallel Track 2b — matched-turn clean-branch replay, empirical precision-weighted single-turn vs. multi-turn verdict combination, and blind two-layer tiered judge swarms vs. interactive debating swarms).
+
+**Upstream `judgemaxxing` entry point:**
+- `python3 -m experiments.track2b_turns_swarms.run_track2b` (`experiments/track2b_turns_swarms/run_track2b.py`)
+
+---
+
+## 1. Isolation Guarantees Applied by `mcharness`
+
+- **Blind Swarm Isolation (`mcharness.protocols.BlindTieredSwarmProtocol`):** Layer 1 runs cheap checks (Arm B probe / isolated Arm A re-ask); Layer 2 escalates only on uncertainty band, `high_stakes=True`, or `drift_alert=True`, executing each Layer-2 judge independently with **zero cross-talk** so cross-family disagreement stays intact as a drift signal.
+- **Append-Only Multi-Turn Prefix Invariance (`mcharness.renderer.InjectionSafeRenderer`):** Prevents chat-template re-tokenization drift across incremental multi-turn timelines (`--n-turns 3 --turn-split events|time`) and neutralizes prompt-injection attempts inside clinical notes.
+- **Matched-Call Fairness:** Settings fingerprints lock `--n-turns`, `--turn-split`, `--debate-rounds`, and `--audit-rate` so blind tiered and debating ablations replay identical frozen chart windows.
+
+---
+
+## 2. Keyless Local Smoke Run
+
+```bash
+mcharness plan-arm track2b-swarms --source synthetic --backend bwrap
+
+mcharness run-arm track2b-swarms --source synthetic --backend subprocess -- \
+  --model mock --cases-per-window 12 --n-turns 3 --turn-split events \
+  --debate-rounds 2 --audit-rate 0.2 --seed 42 --out /tmp/jm_track2b
+```
+
+---
+
+## 3. MIT ORCD (SLURM + Apptainer Zero-Egress, Powered `cpw>=180`)
+
+```bash
+mcharness render-sbatch track2b-swarms \
+  --source eicu \
+  --partition mit_normal_gpu \
+  --gres gpu:b200:1 \
+  --mem 96G \
+  --time 06:00:00 \
+  --out work/track2b_eicu.sbatch
+
+sbatch work/track2b_eicu.sbatch
+```
+
+---
+
+## 4. Pre-Commit Verification (ID/PHI Gate)
+
+```bash
+mcharness check-export work/out/track2b_turns_swarms_summary.json
+```

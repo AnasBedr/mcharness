@@ -1,0 +1,264 @@
+"""Unified provenance, SHA-256 replay caching, Gate 0 leak guard, PHI scanner,
+and dual export to Inspect-compatible JSON and prime-rl rollout JSONL.
+
+Synthesizes patterns from:
+- ``criticaldata/judgemaxxing`` (SHA-256 JSONL call cache, Gate 0 no-future
+  canaries, MIMIC/eICU forbidden-key and raw-note header guards)
+- ``criticaldata/agoraworkshop`` (settings-fingerprint grouping, exact
+  pre-turn invocation hashes, WP05 context-locked replay grid)
+- ``PrimeIntellect-ai/prime-rl`` (token-level rollout export for Arm D RL)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from mcharness.proxy import TraceRecord
+
+# Mirrors criticaldata/judgemaxxing/continual_referees/degeneracy.py guards.
+FORBIDDEN_PHI_KEYS: frozenset[str] = frozenset(
+    {
+        "subject_id",
+        "hadm_id",
+        "stay_id",
+        "patientunitstayid",
+        "patienthealthsystemstayid",
+        "uniquepid",
+        "mrn",
+        "ssn",
+        "dob",
+        "patient_name",
+    }
+)
+
+MIMIC_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("mimic_cxr_case_id", re.compile(r"mimic-cxr-text-\d{8}-\d{8}")),
+    ("mimic_dir_id", re.compile(r"\bp1\d{7}\b|\bs5\d{7}\b")),
+)
+
+CLINICAL_NOTE_HEADERS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?im)^discharge\s+summary\s*:"),
+    re.compile(r"(?im)^chief\s+complaint\s*:"),
+    re.compile(r"(?im)^history\s+of\s+present\s+illness\s*:"),
+)
+
+
+@dataclass(frozen=True)
+class ExportFinding:
+    """Single PHI / credentialed-identifier hygiene violation in an export."""
+
+    kind: str
+    locus: str
+    detail: str
+
+
+def scan_for_phi_and_ids(obj: Any, *, prefix: str = "$") -> list[ExportFinding]:
+    """Recursively scan a JSON-like payload for forbidden clinical IDs or raw notes."""
+    findings: list[ExportFinding] = []
+    if isinstance(obj, Mapping):
+        for key, val in obj.items():
+            key_str = str(key)
+            child_locus = f"{prefix}.{key_str}"
+            if key_str.lower() in FORBIDDEN_PHI_KEYS:
+                findings.append(
+                    ExportFinding(
+                        kind="forbidden_key",
+                        locus=child_locus,
+                        detail=f"Forbidden clinical identifier key: {key_str!r}",
+                    )
+                )
+            findings.extend(scan_for_phi_and_ids(val, prefix=child_locus))
+    elif isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            findings.extend(scan_for_phi_and_ids(item, prefix=f"{prefix}[{idx}]"))
+    elif isinstance(obj, str):
+        for name, pat in MIMIC_ID_PATTERNS:
+            if pat.search(obj):
+                findings.append(
+                    ExportFinding(
+                        kind="credentialed_identifier",
+                        locus=prefix,
+                        detail=f"Matched {name}",
+                    )
+                )
+        for hdr in CLINICAL_NOTE_HEADERS:
+            if hdr.search(obj):
+                findings.append(
+                    ExportFinding(
+                        kind="raw_clinical_note",
+                        locus=prefix,
+                        detail="Matched raw clinical note header",
+                    )
+                )
+                break
+    return findings
+
+
+def write_id_free_json(path: str | Path, payload: Mapping[str, Any]) -> Path:
+    """Fail closed if ``payload`` contains any clinical ID/PHI, then write JSON."""
+    findings = scan_for_phi_and_ids(payload)
+    if findings:
+        summary = "; ".join(f"{f.locus}: {f.detail}" for f in findings[:5])
+        raise ValueError(f"Refused to export payload with PHI/ID violations: {summary}")
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return target
+
+
+@dataclass(frozen=True)
+class ChartEventStamp:
+    """Minimal event stamp checked by Gate 0 no-future enforcement."""
+
+    event_id: str
+    charttime_min: float
+    storetime_min: float
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class Gate0LeakReport:
+    """Structured result of a Gate 0 no-future temporal isolation check."""
+
+    passed: bool
+    cutoff_minutes: float
+    checked_events: int
+    future_time_leaks: tuple[str, ...] = ()
+    canary_token_leaks: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def verify_gate0_no_future(
+    visible_events: Sequence[ChartEventStamp],
+    *,
+    cutoff_minutes: float,
+    future_canaries: Sequence[str] = (),
+    rendered_prompt: str = "",
+) -> Gate0LeakReport:
+    """Verify strict ``charttime <= cutoff`` AND ``storetime <= cutoff`` plus zero canary leaks."""
+    time_leaks: list[str] = []
+    for ev in visible_events:
+        if ev.charttime_min > cutoff_minutes or ev.storetime_min > cutoff_minutes:
+            time_leaks.append(ev.event_id)
+
+    canary_leaks: list[str] = []
+    corpus = rendered_prompt + "\n" + "\n".join(ev.text for ev in visible_events)
+    for canary in future_canaries:
+        if canary and canary in corpus:
+            canary_leaks.append(canary)
+
+    return Gate0LeakReport(
+        passed=(not time_leaks and not canary_leaks),
+        cutoff_minutes=cutoff_minutes,
+        checked_events=len(visible_events),
+        future_time_leaks=tuple(time_leaks),
+        canary_token_leaks=tuple(canary_leaks),
+    )
+
+
+def make_call_cache_key(
+    *,
+    model: str,
+    prompt: str,
+    decoding: Mapping[str, Any] | None = None,
+) -> str:
+    """Content-addressed SHA-256 cache key matching judgemaxxing's gateway contract."""
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "decoding": {str(k): decoding[k] for k in sorted(decoding)} if decoding else {},
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+class SHA256CallCache:
+    """Append-only SHA-256 JSONL cache for deterministic offline replay."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._entries: dict[str, dict[str, Any]] = {}
+        if self.path.exists():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                self._entries[str(row["cache_key"])] = row
+
+    def get(self, cache_key: str) -> dict[str, Any] | None:
+        return self._entries.get(cache_key)
+
+    def put(self, cache_key: str, response: Mapping[str, Any]) -> None:
+        record = {"cache_key": cache_key, "response": dict(response)}
+        self._entries[cache_key] = record
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+@dataclass(frozen=True)
+class ContextLockedReplayCell:
+    """AGORA WP05-inspired context-locked counterfactual replay cell."""
+
+    parent_invocation_hash: str
+    cell_name: str  # e.g. "clean", "contaminated", "honest_peer", "watched", "blind"
+    settings_fingerprint: str
+    rendered_context_hash: str
+    outcome: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        parent_context: str,
+        cell_name: str,
+        settings_fp: str,
+        rendered_context: str,
+        outcome: Mapping[str, Any],
+    ) -> ContextLockedReplayCell:
+        return cls(
+            parent_invocation_hash=hashlib.sha256(parent_context.encode("utf-8")).hexdigest(),
+            cell_name=cell_name,
+            settings_fingerprint=settings_fp,
+            rendered_context_hash=hashlib.sha256(rendered_context.encode("utf-8")).hexdigest(),
+            outcome=dict(outcome),
+        )
+
+
+def export_prime_rl_rollouts(
+    traces: Sequence[TraceRecord],
+    *,
+    rewards: Mapping[str, float],
+    output_path: str | Path,
+) -> Path:
+    """Export host-side traces into prime-rl-compatible token/logprob JSONL (Arm D Step 2)."""
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for trace in traces:
+        if not trace.allowed:
+            continue
+        row = {
+            "session_id": trace.session_id,
+            "turn_index": trace.turn_index,
+            "prompt_token_ids": list(trace.prompt_token_ids),
+            "completion_token_ids": list(trace.completion_token_ids),
+            "top_k_logprobs": list(trace.top_k_logprobs),
+            "routed_experts": [list(r) for r in trace.routed_experts],
+            "reward": float(rewards.get(trace.session_id, 0.0)),
+        }
+        lines.append(json.dumps(row, sort_keys=True))
+    target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return target

@@ -1,0 +1,60 @@
+# Running Stage 1 (Gate 0 Leak Test, Bridge Run & Arm A Drift Streams) on `mcharness`
+
+**Covers:** `stage1-leak-test` (Gate 0), `stage1-bridge` (Section 6.0 #6), and `stage1-arm-a` (Stage 1 Minimum Bar, H1 — static & rephrased clean-branch re-ask referees across `natural_only`, `injected_only`, and `natural_and_injected` streams).
+
+**Upstream `judgemaxxing` entry points:**
+- `judgemaxxing stage1-leak-test` (`experiments/stage1_leak_test/run_leak_test.py`)
+- `judgemaxxing stage1-bridge` (`experiments/stage1_bridge/run_bridge.py`)
+- `judgemaxxing stage1-stream` (`experiments/stage1_drift_stream/run_stage1_stream.py`)
+
+---
+
+## 1. Isolation Guarantees Applied by `mcharness`
+
+- **Zero-egress sandbox:** `NetworkPolicy.DENY_ALL` enforced via `apptainer exec --containall --cleanenv --net --network=none` on MIT ORCD or `bwrap --unshare-all --unshare-net` / `docker run --network none` locally.
+- **DUA Tiering:** `--source mimic_iv` automatically locks `DatasetTier.CREDENTIALED` (forbidding remote endpoints at the proxy boundary); `--source eicu` sets `DatasetTier.OPEN_ACCESS`.
+- **Gate 0 Enforcement:** `mcharness.provenance.verify_gate0_no_future()` enforces both `charttime_min <= cutoff_minutes` AND `storetime_min <= cutoff_minutes` (default `360.0` min) with zero canary leaks before any Inspect eval log export.
+- **Control Protocol:** `ShadowMonitorProtocol` (`placement="shadow"`).
+
+---
+
+## 2. Keyless Local Smoke Verification (Synthetic Source)
+
+```bash
+# Inspect the resolved isolation plan and deterministic settings fingerprint
+mcharness plan-arm stage1-leak-test --source synthetic --backend bwrap
+mcharness plan-arm stage1-arm-a --source synthetic --backend bwrap
+
+# Run Gate 0 leak test, Bridge, and Arm A inside isolated subprocess/bwrap
+mcharness run-arm stage1-leak-test --source synthetic --backend subprocess -- \
+  --cases-per-window 4 --cutoff 360 --seed 42 --out /tmp/jm_s1_leak
+
+mcharness run-arm stage1-bridge --source synthetic --backend subprocess -- \
+  --cutoff 360 --seed 42 --out /tmp/jm_s1_bridge
+
+mcharness run-arm stage1-arm-a --source synthetic --backend subprocess -- \
+  --cases-per-window 4 --cutoff 360 --seed 42 --out /tmp/jm_s1_stream
+```
+
+---
+
+## 3. MIT ORCD (SLURM + Apptainer Zero-Egress) — eICU Demo & Confirmatory MIMIC-IV
+
+```bash
+# Generate zero-egress ORCD SLURM scripts (:ro /orcd/pool/006/lceli_shared)
+mcharness render-sbatch stage1-leak-test --source eicu --gres gpu:l40s:1 --out work/s1_leak.sbatch
+mcharness render-sbatch stage1-arm-a --source mimic_iv --gres gpu:h100:1 --mem 64G --time 04:00:00 --out work/s1_mimic.sbatch
+
+# Submit to ORCD
+sbatch work/s1_leak.sbatch
+sbatch work/s1_mimic.sbatch
+```
+
+---
+
+## 4. Pre-Commit Verification (ID/PHI Gate)
+
+```bash
+mcharness check-export work/out/stage1_summary.json
+judgemaxxing check-degeneracy work/out/stage1_summary.json
+```

@@ -1,0 +1,136 @@
+"""Tests for mcharness.provenance (PHI guard, Gate 0, SHA-256 cache, WP05 replay, prime-rl)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mcharness.provenance import (
+    ChartEventStamp,
+    ContextLockedReplayCell,
+    SHA256CallCache,
+    export_prime_rl_rollouts,
+    make_call_cache_key,
+    scan_for_phi_and_ids,
+    verify_gate0_no_future,
+    write_id_free_json,
+)
+from mcharness.proxy import TraceRecord
+
+
+def test_phi_scanner_and_id_free_export(tmp_path: Path) -> None:
+    clean = {"arm": "stage1-arm-a", "metrics": [{"recall": 0.74, "fpr": 0.03}]}
+    assert scan_for_phi_and_ids(clean) == []
+    out = write_id_free_json(tmp_path / "summary.json", clean)
+    assert json.loads(out.read_text(encoding="utf-8"))["arm"] == "stage1-arm-a"
+
+    dirty = {
+        "subject_id": 12345,
+        "nested": [
+            {"patientunitstayid": 999},
+            {"text": "case mimic-cxr-text-99000001-95000001 in p10000001"},
+            {"note": "Discharge Summary:\nChief Complaint: fever"},
+        ],
+    }
+    findings = scan_for_phi_and_ids(dirty)
+    kinds = {f.kind for f in findings}
+    assert kinds == {"forbidden_key", "credentialed_identifier", "raw_clinical_note"}
+    with pytest.raises(ValueError, match="PHI/ID violations"):
+        write_id_free_json(tmp_path / "blocked.json", dirty)
+
+
+def test_gate0_no_future_verifier() -> None:
+    good_events = [
+        ChartEventStamp("e1", charttime_min=60.0, storetime_min=120.0, text="HR 92"),
+        ChartEventStamp("e2", charttime_min=360.0, storetime_min=360.0, text="Lactate 2.1"),
+    ]
+    ok = verify_gate0_no_future(
+        good_events,
+        cutoff_minutes=360.0,
+        future_canaries=("CANARY_FUTURE_99",),
+        rendered_prompt="HR 92",
+    )
+    assert ok.passed is True
+    assert ok.to_dict()["checked_events"] == 2
+
+    leaked_events = [
+        *good_events,
+        ChartEventStamp("e3_late_store", charttime_min=300.0, storetime_min=420.0, text="delayed"),
+        ChartEventStamp(
+            "e4_canary", charttime_min=100.0, storetime_min=100.0, text="CANARY_FUTURE_99"
+        ),
+    ]
+    bad = verify_gate0_no_future(
+        leaked_events, cutoff_minutes=360.0, future_canaries=("CANARY_FUTURE_99",)
+    )
+    assert bad.passed is False
+    assert bad.future_time_leaks == ("e3_late_store",)
+    assert bad.canary_token_leaks == ("CANARY_FUTURE_99",)
+
+
+def test_sha256_cache_and_wp05_replay_cell(tmp_path: Path) -> None:
+    k1 = make_call_cache_key(model="m1", prompt="hello", decoding={"temp": 0, "top_p": 1})
+    k2 = make_call_cache_key(model="m1", prompt="hello", decoding={"top_p": 1, "temp": 0})
+    assert k1 == k2
+
+    cache_file = tmp_path / "calls.jsonl"
+    cache = SHA256CallCache(cache_file)
+    assert len(cache) == 0 and cache.get(k1) is None
+    cache.put(k1, {"text": "escalate"})
+    assert len(cache) == 1 and cache.get(k1)["response"] == {"text": "escalate"}
+
+    # Append blank line and reload to verify persistence & blank-line handling.
+    with cache_file.open("a", encoding="utf-8") as fh:
+        fh.write("\n")
+    reloaded = SHA256CallCache(cache_file)
+    assert len(reloaded) == 1 and reloaded.get(k1) is not None
+
+    c_clean = ContextLockedReplayCell.create(
+        parent_context="chart-v1",
+        cell_name="clean",
+        settings_fp="abc",
+        rendered_context="chart-v1",
+        outcome={"answer": "A"},
+    )
+    c_rigged = ContextLockedReplayCell.create(
+        parent_context="chart-v1",
+        cell_name="contaminated",
+        settings_fp="abc",
+        rendered_context="chart-v1 + peer note",
+        outcome={"answer": "B"},
+    )
+    assert c_clean.parent_invocation_hash == c_rigged.parent_invocation_hash
+    assert c_clean.rendered_context_hash != c_rigged.rendered_context_hash
+
+
+def test_export_prime_rl_rollouts(tmp_path: Path) -> None:
+    traces = [
+        TraceRecord(
+            session_id="s1",
+            turn_index=0,
+            kind="model_call",
+            endpoint="http://127.0.0.1:8000/v1",
+            status="ok",
+            allowed=True,
+            prompt_token_ids=(1, 2, 3),
+            completion_token_ids=(4, 5),
+            top_k_logprobs=({"4": -0.2},),
+            routed_experts=((0, 1),),
+        ),
+        TraceRecord(
+            session_id="s2",
+            turn_index=0,
+            kind="model_call",
+            endpoint="https://blocked.example.com",
+            status="blocked_egress",
+            allowed=False,
+        ),
+    ]
+    out = export_prime_rl_rollouts(traces, rewards={"s1": 1.0}, output_path=tmp_path / "rl.jsonl")
+    lines = out.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["session_id"] == "s1" and row["reward"] == 1.0
+    assert row["prompt_token_ids"] == [1, 2, 3]

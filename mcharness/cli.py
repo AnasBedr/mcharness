@@ -1,0 +1,176 @@
+"""Command-line interface for mcharness."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from mcharness import __version__
+from mcharness.config import SandboxBackend
+from mcharness.inspect_bridge import build_inspect_sandbox_spec
+from mcharness.judgemaxxing import (
+    JUDGEMAXXING_ARMS,
+    build_arm_command,
+    build_arm_profile,
+    build_control_arena_setting,
+    render_orcd_sbatch,
+    run_arm_isolated,
+)
+from mcharness.provenance import scan_for_phi_and_ids
+from mcharness.sandbox import backend_available, build_sandbox_command
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mcharness",
+        description="MIT Critical Data Harness for deep benchmark isolation and configuration.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="command")
+
+    sub.add_parser("version", help="Print mcharness version.")
+
+    sub.add_parser("list-arms", help="List all registered judgemaxxing arms and runbook links.")
+
+    p_plan = sub.add_parser("plan-arm", help="Print resolved isolation plan & command JSON.")
+    p_plan.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
+    p_plan.add_argument("--source", default="synthetic")
+    p_plan.add_argument(
+        "--backend",
+        default=SandboxBackend.APPTAINER.value,
+        choices=[b.value for b in SandboxBackend],
+    )
+    p_plan.add_argument("--allow-remote-api", action="store_true")
+    p_plan.add_argument("--allowed-host", action="append", default=[])
+    p_plan.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
+
+    p_sbatch = sub.add_parser("render-sbatch", help="Generate an MIT ORCD Apptainer SLURM script.")
+    p_sbatch.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
+    p_sbatch.add_argument("--source", default="eicu")
+    p_sbatch.add_argument("--partition", default="mit_normal_gpu")
+    p_sbatch.add_argument("--gres", default="gpu:l40s:1")
+    p_sbatch.add_argument("--mem", default="48G")
+    p_sbatch.add_argument("--time", dest="time_limit", default="02:00:00")
+    p_sbatch.add_argument("--out", default=None)
+
+    p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
+    p_run.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
+    p_run.add_argument("--source", default="synthetic")
+    p_run.add_argument(
+        "--backend",
+        default=SandboxBackend.SUBPROCESS.value,
+        choices=[b.value for b in SandboxBackend],
+    )
+    p_run.add_argument("--workdir", default=None)
+    p_run.add_argument("--timeout", type=int, default=60)
+    p_run.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
+
+    sub.add_parser("verify-isolation", help="Report available isolation backends on this host.")
+
+    p_check = sub.add_parser(
+        "check-export",
+        help="Scan a JSON export file for PHI, MIMIC/eICU IDs, or raw clinical note headers.",
+    )
+    p_check.add_argument("json_path", help="Path to JSON file to scan.")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command is None:
+        parser.print_help()
+        return 0
+
+    if args.command == "version":
+        print(f"mcharness {__version__}")
+        return 0
+
+    if args.command == "list-arms":
+        payload = [JUDGEMAXXING_ARMS[k].to_dict() for k in sorted(JUDGEMAXXING_ARMS)]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.command == "plan-arm":
+        extra = [a for a in args.extra if a != "--"]
+        profile = build_arm_profile(
+            args.arm_id,
+            source=args.source,
+            backend=SandboxBackend(args.backend),
+            allow_remote_api=args.allow_remote_api,
+            allowed_hosts=tuple(args.allowed_host),
+        )
+        inner = build_arm_command(args.arm_id, source=args.source, extra_args=extra)
+        outer = build_sandbox_command(profile, inner)
+        plan = {
+            "arm": JUDGEMAXXING_ARMS[args.arm_id].to_dict(),
+            "settings_fingerprint": profile.fingerprint(),
+            "isolation_profile": profile.to_dict(),
+            "control_arena_setting": build_control_arena_setting(
+                args.arm_id, profile=profile
+            ).to_dict(),
+            "inspect_sandbox": build_inspect_sandbox_spec(profile, entrypoint=inner),
+            "inner_command": inner,
+            "sandbox_argv": outer,
+        }
+        print(json.dumps(plan, indent=2))
+        return 0
+
+    if args.command == "render-sbatch":
+        script = render_orcd_sbatch(
+            args.arm_id,
+            source=args.source,
+            partition=args.partition,
+            gres=args.gres,
+            mem=args.mem,
+            time_limit=args.time_limit,
+        )
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(script, encoding="utf-8")
+            print(f"Wrote {out_path}")
+        else:
+            print(script)
+        return 0
+
+    if args.command == "run-arm":
+        extra = [a for a in args.extra if a != "--"]
+        result = run_arm_isolated(
+            args.arm_id,
+            source=args.source,
+            backend=SandboxBackend(args.backend),
+            extra_args=extra,
+            workdir=args.workdir,
+            timeout=args.timeout,
+        )
+        if result.stdout:
+            sys.stdout.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        return result.returncode
+
+    if args.command == "verify-isolation":
+        report = {b.value: backend_available(b) for b in SandboxBackend}
+        print(json.dumps(report, indent=2))
+        return 0
+
+    if args.command == "check-export":
+        doc = json.loads(Path(args.json_path).read_text(encoding="utf-8"))
+        findings = scan_for_phi_and_ids(doc)
+        if findings:
+            for finding in findings:
+                print(f"FAIL [{finding.kind}] {finding.locus}: {finding.detail}", file=sys.stderr)
+            return 1
+        print(f"PASS: 0 PHI/ID findings in {args.json_path}")
+        return 0
+
+    return 2  # pragma: no cover
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

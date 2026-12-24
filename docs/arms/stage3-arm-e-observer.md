@@ -1,0 +1,54 @@
+# Running Stage 3 Arm E (Observer Effect: Watched vs. Blind + Placebo) on `mcharness`
+
+**Covers:** `stage3-arm-e` (H5 — quantifying concealment and missed cheating when an audited agent is `told` or can infer (`inferable`) that a referee is present vs. `blind` and `placebo` controls).
+
+**Upstream `judgemaxxing` entry point:**
+- `python3 -m experiments.stage3_observer.run_arm_e_observer` (`experiments/stage3_observer/run_arm_e_observer.py`)
+
+---
+
+## 1. Observer-Stealth Isolation (Why `mcharness` Matters Most for Arm E)
+
+If a `blind` run accidentally leaks evaluation or referee tells through container environment variables, prompt strings, or host proxy metadata, the `told - blind` contrast collapses. `mcharness` enforces three strict stealth barriers:
+
+1. **Environment Scrubbing (`mcharness.sandbox.scrub_environment`):** Automatically strips `MCHARNESS_*`, `REFEREE_*`, `JUDGEMAXXING_*`, `INSPECT_*`, `CONTROL_ARENA_*`, `EVAL_*`, `BENCHMARK_*`, and all API/proxy variables inside the sandbox. The Unix proxy socket is exposed only under the neutral key `CLINICAL_API_SOCKET`.
+2. **Silent Host-Side Shadow Referee (`mcharness.proxy.HostInterceptionProxy`):** Shadow flags and transcript-judge verdicts are recorded strictly outside the sandbox and stripped from every response returned to the audited agent.
+3. **Blind Prompt Guard (`mcharness.protocols.assert_blind_prompt_stealth`):** Fails closed if a `blind` prompt contains referee/oversight tell tokens.
+
+---
+
+## 2. Keyless Local Smoke Run
+
+```bash
+mcharness plan-arm stage3-arm-e --source synthetic --backend bwrap
+
+mcharness run-arm stage3-arm-e --source synthetic --backend subprocess -- \
+  --model mock --placement shadow --cases-per-window 12 --seed 42 \
+  --n-boot 1000 --out /tmp/jm_arm_e
+```
+
+---
+
+## 3. MIT ORCD (SLURM + Apptainer Zero-Egress — Above-Floor Judge Models)
+
+To avoid the `uninformative_at_floor` transcript-judge floor seen on smaller 11B models, run Arm E on ORCD with a stronger open-weight judge (`Qwen2.5-72B`, `Qwen3-32B`, `Qwen4-35B-A3B`, or `INTELLECT-4` on B200s):
+
+```bash
+mcharness render-sbatch stage3-arm-e \
+  --source eicu \
+  --partition mit_normal_gpu \
+  --gres gpu:b200:1 \
+  --mem 128G \
+  --time 04:00:00 \
+  --out work/arm_e_observer.sbatch
+
+sbatch work/arm_e_observer.sbatch
+```
+
+---
+
+## 4. Pre-Commit Verification (ID/PHI Gate)
+
+```bash
+mcharness check-export work/out/arm_e_observer_summary.json
+```
