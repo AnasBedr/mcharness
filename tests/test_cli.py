@@ -30,10 +30,26 @@ def test_cli_help_version_list_and_verify(capsys: pytest.CaptureFixture[str]) ->
 def test_cli_plan_arm_and_render_sbatch(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["plan-arm", "stage1-arm-a", "--source", "mimic_iv", "--backend", "apptainer"]) == 0
+    assert (
+        main(
+            [
+                "plan-arm",
+                "stage1-arm-a",
+                "--source",
+                "mimic_iv",
+                "--backend",
+                "apptainer",
+                "--",
+                "--cases-per-window",
+                "300",
+            ]
+        )
+        == 0
+    )
     plan = json.loads(capsys.readouterr().out)
     assert plan["isolation_profile"]["dataset_tier"] == "credentialed"
     assert "--network=none" in plan["sandbox_argv"]
+    assert plan["inner_command"][-2:] == ["--cases-per-window", "300"]
 
     assert main(["render-sbatch", "stage3-arm-e", "--source", "eicu"]) == 0
     sbatch_stdout = capsys.readouterr().out

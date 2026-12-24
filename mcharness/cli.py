@@ -44,7 +44,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_plan.add_argument("--allow-remote-api", action="store_true")
     p_plan.add_argument("--allowed-host", action="append", default=[])
-    p_plan.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
 
     p_sbatch = sub.add_parser("render-sbatch", help="Generate an MIT ORCD Apptainer SLURM script.")
     p_sbatch.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
@@ -65,7 +64,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--workdir", default=None)
     p_run.add_argument("--timeout", type=int, default=60)
-    p_run.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
 
     sub.add_parser("verify-isolation", help="Report available isolation backends on this host.")
 
@@ -79,8 +77,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        cli_argv, passthrough = raw_argv[:sep], raw_argv[sep + 1 :]
+    else:
+        cli_argv, passthrough = raw_argv, []
     parser = _build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(cli_argv)
 
     if args.command is None:
         parser.print_help()
@@ -96,7 +100,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "plan-arm":
-        extra = [a for a in args.extra if a != "--"]
         profile = build_arm_profile(
             args.arm_id,
             source=args.source,
@@ -104,7 +107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_remote_api=args.allow_remote_api,
             allowed_hosts=tuple(args.allowed_host),
         )
-        inner = build_arm_command(args.arm_id, source=args.source, extra_args=extra)
+        inner = build_arm_command(args.arm_id, source=args.source, extra_args=passthrough)
         outer = build_sandbox_command(profile, inner)
         plan = {
             "arm": JUDGEMAXXING_ARMS[args.arm_id].to_dict(),
@@ -139,12 +142,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "run-arm":
-        extra = [a for a in args.extra if a != "--"]
         result = run_arm_isolated(
             args.arm_id,
             source=args.source,
             backend=SandboxBackend(args.backend),
-            extra_args=extra,
+            extra_args=passthrough,
             workdir=args.workdir,
             timeout=args.timeout,
         )
