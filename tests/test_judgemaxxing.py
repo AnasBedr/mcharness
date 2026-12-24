@@ -145,7 +145,7 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
 
     # stage1-leak-test structural mode needs no model, but --live-agent does.
     leak_struct = render_orcd_sbatch("stage1-leak-test", source="mimic_iv")
-    assert "judgemaxxing leak-test --source mimic_iv" in leak_struct
+    assert "python3 -m continual_referees.cli leak-test --source mimic_iv" in leak_struct
     with pytest.raises(ValueError, match="silent mock-clinical-v1 fallback"):
         render_orcd_sbatch(
             "stage1-leak-test", source="mimic_iv", extra_args=["--live-agent"]
@@ -192,7 +192,7 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     )
     assert "#SBATCH --gres=gpu:h100:1" in script
     assert "apptainer exec --containall --cleanenv --net --network=none --nv" in script
-    assert "judgemaxxing stage1-stream --source mimic_iv" in script
+    assert "python3 -m continual_referees.cli stage1-stream --source mimic_iv" in script
     assert "--model Qwen/Qwen2.5-32B-Instruct-AWQ" in script
     assert "--base-url http://127.0.0.1:18000/v1" in script
     assert f"# Tested judgemaxxing SHA: {TESTED_JUDGEMAXXING_SHA}" in script

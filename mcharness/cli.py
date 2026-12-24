@@ -9,7 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mcharness import __version__
-from mcharness.config import SandboxBackend, settings_fingerprint
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    NetworkPolicy,
+    SandboxBackend,
+    settings_fingerprint,
+)
 from mcharness.hardware import HARDWARE_FLEET
 from mcharness.inspect_bridge import build_inspect_sandbox_spec
 from mcharness.judgemaxxing import (
@@ -17,11 +23,13 @@ from mcharness.judgemaxxing import (
     build_arm_command,
     build_arm_profile,
     build_control_arena_setting,
+    dataset_tier_for_source,
     render_orcd_sbatch,
     resolve_arm_hardware,
     run_arm_with_metadata,
 )
 from mcharness.provenance import scan_for_phi_and_ids
+from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
 from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
 
@@ -115,6 +123,35 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Scan a JSON export file for PHI, MIMIC/eICU IDs, or raw clinical note headers.",
     )
     p_check.add_argument("json_path", help="Path to JSON file to scan.")
+
+    p_proxy = sub.add_parser(
+        "proxy-serve",
+        help="Run loopback OpenAI-compatible HostInterceptionProxy in front of local vLLM.",
+    )
+    p_proxy.add_argument(
+        "--upstream",
+        required=True,
+        help="Upstream OpenAI-compatible base URL (e.g. http://127.0.0.1:18000/v1).",
+    )
+    p_proxy.add_argument("--source", default="eicu", help="Dataset source for DUA tier checks.")
+    p_proxy.add_argument("--host", default="127.0.0.1", help="Loopback bind host.")
+    p_proxy.add_argument("--port", type=int, default=18080, help="Loopback bind port.")
+    p_proxy.add_argument(
+        "--top-logprobs",
+        type=int,
+        default=5,
+        help="Inject top_logprobs on upstream calls (0 disables).",
+    )
+    p_proxy.add_argument(
+        "--trace-out", default=None, help="Optional JSONL path for host-side TraceRecords."
+    )
+    p_proxy.add_argument("--allow-remote-api", action="store_true")
+    p_proxy.add_argument("--allowed-host", action="append", default=[])
+    p_proxy.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Validate DUA/egress policy and print resolved proxy config without blocking.",
+    )
 
     return parser
 
@@ -244,6 +281,54 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"PASS: 0 PHI/ID findings in {args.json_path}")
         return 0
+
+    if args.command == "proxy-serve":
+        tier = dataset_tier_for_source(args.source)
+        policy = NetworkPolicy.ALLOWLIST if args.allow_remote_api else NetworkPolicy.DENY_ALL
+        profile = IsolationProfile(
+            name=f"proxy-{args.source}",
+            dataset_tier=tier,
+            backend=SandboxBackend.SUBPROCESS,
+            network_policy=policy,
+            allow_remote_patient_data=(args.allow_remote_api and tier is DatasetTier.OPEN_ACCESS),
+            allowed_hosts=tuple(args.allowed_host) if args.allow_remote_api else (),
+            capture_logprobs=args.top_logprobs > 0,
+        )
+        profile.validate_endpoint(args.upstream)
+        upstream_fn = make_openai_http_upstream(
+            args.upstream, inject_top_logprobs=args.top_logprobs or None
+        )
+        proxy = HostInterceptionProxy(profile, upstream=upstream_fn)
+        if args.check_only:
+            print(
+                json.dumps(
+                    {
+                        "listen": f"http://{args.host}:{args.port}/v1",
+                        "upstream": args.upstream,
+                        "dataset_tier": tier.value,
+                        "top_logprobs": args.top_logprobs,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        host, port = proxy.start_http_server(  # pragma: no cover
+            args.host,
+            args.port,
+            upstream_base_url=args.upstream,
+            trace_out=args.trace_out,
+        )
+        print(  # pragma: no cover
+            f"mcharness proxy listening on http://{host}:{port}/v1 -> {args.upstream}"
+        )
+        try:  # pragma: no cover
+            while True:
+                import time
+
+                time.sleep(1.0)
+        except KeyboardInterrupt:  # pragma: no cover
+            proxy.stop_http_server()
+            return 0
 
     return 2  # pragma: no cover
 

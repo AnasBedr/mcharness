@@ -35,11 +35,16 @@ pip install -e ".[dev]"
 pytest
 
 # Check installed isolation binaries and run a live synthetic isolation probe
+# (checks env-tell scrubbing on subprocess; ALSO verifies network-namespace denial on bwrap/apptainer/docker)
 mcharness list-backends
 mcharness verify-isolation --backend subprocess
-# On Linux w/ bwrap or MIT ORCD w/ Apptainer:
-# mcharness verify-isolation --backend bwrap
+mcharness verify-isolation --backend bwrap
+# On MIT ORCD w/ Apptainer:
 # mcharness verify-isolation --backend apptainer --image /path/to/vllm.sif
+
+# Optional: run the loopback OpenAI-compatible HostInterceptionProxy in front of local vLLM
+# (captures host-side top-k logprobs + shadow traces outside the sandbox; fails closed on MIMIC egress)
+mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --source mimic_iv --port 18080 --trace-out work/traces.jsonl
 
 # List all registered judgemaxxing arms and verified lab hardware profiles
 mcharness list-arms
@@ -82,10 +87,12 @@ pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 
 - **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@d749370` (includes Stage 2 stale copy-forward cue support from `judgemaxxing#16` and `experiments/recount_note_caused.py` from `judgemaxxing#15`).
 - **Wired end-to-end today (CLI + ORCD SLURM):**
-  - OS/container isolation (`apptainer --containall --cleanenv --net --network=none`, `bwrap`, `docker`, `subprocess`), stealth env scrubbing, and live isolation probe (`mcharness verify-isolation`).
+  - OS/container isolation (`apptainer --containall --cleanenv --net --network=none`, `bwrap`, `docker`, `subprocess`), stealth env scrubbing, and live isolation probe (`mcharness verify-isolation`, verifying both env scrubbing and network-namespace denial on `bwrap`/`apptainer`/`docker`).
+  - Stock ORCD `.sif` compatibility: all 10 arm entrypoints invoke `python3 -m ...` via `PYTHONPATH=/repo` (no console-script install required inside read-only `.sif` images).
+  - OpenAI-compatible loopback HTTP `HostInterceptionProxy` (`mcharness proxy-serve`): sits in front of local ORCD vLLM, enforces DUA egress, injects `top_logprobs`, runs silent `shadow_hooks`, and persists tamper-proof `TraceRecord` JSONL outside the sandbox.
   - Fail-closed DUA/network & hardware enforcement (credentialed MIMIC-IV / full eICU restricted to MIT ORCD local open-weight servers), silent-mock refusal in `render-sbatch`, `run-arm --meta-out` provenance capture (commit SHAs, settings fingerprint, container digest), and `check-export` PHI/ID gate.
-- **Companion library prototypes (tested Python APIs in `mcharness`, not yet wired inside `judgemaxxing`'s internal gateway/runner loop):**
-  - `mcharness.proxy.HostInterceptionProxy`, `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, `mcharness.provenance.export_prime_rl_rollouts`, and exploratory `h7-explorations` hooks (currently aliased to `judgemaxxing stage1-stream`).
+- **Companion library prototypes (tested Python APIs in `mcharness`, not yet wired inside `judgemaxxing`'s internal runner loop):**
+  - `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, `mcharness.provenance.export_prime_rl_rollouts`, and exploratory `h7-explorations` hooks (currently aliased to `continual_referees.cli stage1-stream`).
 
 ---
 

@@ -11,12 +11,25 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.10", "3.12"]
+
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install --upgrade pip
-      - run: pip install -e ".[dev]"
-      - run: ruff check mcharness tests
-      - run: pytest --durations=5
+
+      - name: Install mcharness with dev dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Run ultrafast test suite (>95% branch + line coverage)
+        run: pytest --durations=5
+
+      - name: Verify live isolation probe (subprocess)
+        run: |
+          mcharness list-backends
+          mcharness verify-isolation --backend subprocess

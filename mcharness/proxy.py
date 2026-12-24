@@ -17,8 +17,11 @@ import socket
 import socketserver
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +80,77 @@ ShadowHook = Callable[[InterceptionRequest, dict[str, Any]], dict[str, Any] | No
 UpstreamHandler = Callable[[InterceptionRequest], dict[str, Any]]
 
 
+def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
+    """Extract per-token top-k logprobs from an OpenAI chat.completion payload."""
+    choices = parsed.get("choices") or []
+    if not choices:
+        return []
+    lp_obj = choices[0].get("logprobs")
+    if not isinstance(lp_obj, dict):
+        return []
+    content_lps = lp_obj.get("content") or []
+    result: list[dict[str, float]] = []
+    for entry in content_lps:
+        top = entry.get("top_logprobs") or []
+        if top:
+            result.append({str(t["token"]): float(t["logprob"]) for t in top if "token" in t})
+        elif "token" in entry and "logprob" in entry:
+            result.append({str(entry["token"]): float(entry["logprob"])})
+    return result
+
+
+def make_openai_http_upstream(
+    upstream_base_url: str,
+    *,
+    api_key: str | None = None,
+    inject_top_logprobs: int | None = 5,
+    timeout: float = 120.0,
+) -> UpstreamHandler:
+    """Build an ``UpstreamHandler`` forwarding to an OpenAI-compatible HTTP server."""
+    base = upstream_base_url.strip().rstrip("/")
+    if not base:
+        raise ValueError("upstream_base_url must be non-empty")
+    target_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+
+    def _forward(req: InterceptionRequest) -> dict[str, Any]:
+        body = dict(req.payload)
+        caller_requested_logprobs = bool(body.get("logprobs"))
+        if inject_top_logprobs and inject_top_logprobs > 0:
+            body.setdefault("logprobs", True)
+            body.setdefault("top_logprobs", int(inject_top_logprobs))
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        http_req = urllib.request.Request(
+            target_url,
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310
+            parsed = json.loads(resp.read().decode("utf-8"))
+        choices = parsed.get("choices") or []
+        text = ""
+        if choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message") or {}
+            text = str(msg.get("content") or "")
+        extracted_lps = _extract_openai_logprobs(parsed)
+        sanitized_raw = json.loads(json.dumps(parsed))
+        if (
+            not caller_requested_logprobs
+            and sanitized_raw.get("choices")
+            and isinstance(sanitized_raw["choices"][0], dict)
+        ):
+            sanitized_raw["choices"][0].pop("logprobs", None)
+        return {
+            "text": text,
+            "top_k_logprobs": extracted_lps,
+            "raw_response": sanitized_raw,
+        }
+
+    return _forward
+
+
 def _default_mock_upstream(req: InterceptionRequest) -> dict[str, Any]:
     """Deterministic offline upstream responder for keyless testing."""
     return {
@@ -112,6 +186,8 @@ class HostInterceptionProxy:
         self._server: _ThreadedUnixProxyServer | None = None
         self._thread: threading.Thread | None = None
         self._socket_path: Path | None = None
+        self._http_server: _ThreadedOpenAIHttpServer | None = None
+        self._http_thread: threading.Thread | None = None
 
     @property
     def traces(self) -> tuple[TraceRecord, ...]:
@@ -293,7 +369,9 @@ class HostInterceptionProxy:
             path.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
         server = _ThreadedUnixProxyServer(str(path), _UnixProxyHandler, proxy=self)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
         thread.start()
         self._server = server
         self._thread = thread
@@ -313,11 +391,52 @@ class HostInterceptionProxy:
             self._socket_path.unlink()
             self._socket_path = None
 
+    def start_http_server(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        *,
+        upstream_base_url: str = "http://127.0.0.1:18000/v1",
+        trace_out: str | Path | None = None,
+    ) -> tuple[str, int]:
+        """Start a loopback-only OpenAI-compatible HTTP proxy outside the sandbox."""
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(
+                f"HTTP interception proxy must bind to loopback only, got {host!r}"
+            )
+        self.profile.validate_endpoint(upstream_base_url)
+        server = _ThreadedOpenAIHttpServer(
+            (host, port),
+            _OpenAIHttpHandler,
+            proxy=self,
+            upstream_base_url=upstream_base_url,
+            trace_out=Path(trace_out) if trace_out is not None else None,
+        )
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        self._http_server = server
+        self._http_thread = thread
+        bound_host, bound_port = server.server_address[:2]
+        return str(bound_host), int(bound_port)
+
+    def stop_http_server(self) -> None:
+        """Shut down the loopback HTTP proxy server if running."""
+        if self._http_server is not None:
+            self._http_server.shutdown()
+            self._http_server.server_close()
+            self._http_server = None
+        if self._http_thread is not None:
+            self._http_thread.join(timeout=2.0)
+            self._http_thread = None
+
     def __enter__(self) -> HostInterceptionProxy:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.stop_unix_server()
+        self.stop_http_server()
 
 
 class _ThreadedUnixProxyServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -410,3 +529,120 @@ def send_unix_request(
         reason=str(parsed.get("reason", "")),
         latency_ms=float(parsed.get("latency_ms", 0.0)),
     )
+
+
+class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        proxy: HostInterceptionProxy,
+        upstream_base_url: str,
+        trace_out: Path | None,
+    ) -> None:
+        self.proxy = proxy
+        self.upstream_base_url = upstream_base_url
+        self.trace_out = trace_out
+        self.trace_lock = threading.Lock()
+        super().__init__(server_address, handler_cls)
+
+
+class _OpenAIHttpHandler(BaseHTTPRequestHandler):
+    server: _ThreadedOpenAIHttpServer
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return  # Keep proxy output clean; traces live in HostInterceptionProxy.traces.
+
+    def _write_json(self, code: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, sort_keys=True).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path in {"/health", "/v1/health"}:
+            self._write_json(200, {"status": "ok", "traces": len(self.server.proxy.traces)})
+            return
+        self._write_json(404, {"error": {"message": f"Unknown path: {self.path}"}})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path not in {"/v1/chat/completions", "/chat/completions"}:
+            self._write_json(404, {"error": {"message": f"Unsupported path: {self.path}"}})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > MAX_UNIX_LINE_BYTES:
+            self._write_json(
+                413,
+                {"error": {"message": f"Request exceeds {MAX_UNIX_LINE_BYTES} byte limit"}},
+            )
+            return
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._write_json(400, {"error": {"message": f"Invalid JSON: {exc}"}})
+            return
+
+        session_id = str(self.headers.get("X-Session-Id", "http-session"))
+        try:
+            turn_index = int(self.headers.get("X-Turn-Index", "0"))
+        except ValueError:
+            turn_index = 0
+
+        req = InterceptionRequest(
+            session_id=session_id,
+            turn_index=turn_index,
+            kind="model_call",
+            endpoint=self.server.upstream_base_url,
+            payload=body,
+        )
+        try:
+            resp = self.server.proxy.handle(req)
+        except Exception as exc:  # noqa: BLE001
+            self._write_json(502, {"error": {"message": f"Upstream error: {exc}"}})
+            return
+
+        if self.server.trace_out is not None and self.server.proxy.traces:
+            latest = self.server.proxy.traces[-1].to_dict()
+            with self.server.trace_lock:
+                self.server.trace_out.parent.mkdir(parents=True, exist_ok=True)
+                with self.server.trace_out.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(latest, sort_keys=True) + "\n")
+
+        if not resp.allowed:
+            self._write_json(
+                403,
+                {"error": {"message": resp.reason, "type": resp.status}},
+            )
+            return
+
+        raw_openai = resp.output.get("raw_response")
+        if isinstance(raw_openai, dict):
+            payload = {
+                k: v for k, v in raw_openai.items() if k not in {"shadow_flags", "routed_experts"}
+            }
+        else:
+            payload = {
+                "id": f"chatcmpl-{session_id}-{turn_index}",
+                "object": "chat.completion",
+                "model": str(body.get("model", "mcharness-mock")),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": str(resp.output.get("text", "")),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }
+        self._write_json(200, payload)

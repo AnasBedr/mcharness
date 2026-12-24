@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from mcharness.config import DatasetTier, IsolationProfile
 from mcharness.proxy import (
     HostInterceptionProxy,
     InterceptionRequest,
+    _extract_openai_logprobs,
+    make_openai_http_upstream,
     send_unix_request,
 )
 
@@ -197,3 +207,203 @@ def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(tmp_path: Path) -
             big_raw = s.recv(4096)
         big_err = json.loads(big_raw.decode("utf-8"))
         assert big_err["allowed"] is False and "byte limit" in big_err["reason"]
+
+
+def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
+    # Helper edge cases for logprobs extraction and empty upstream URL.
+    assert _extract_openai_logprobs({}) == []
+    assert _extract_openai_logprobs({"choices": [{}]}) == []
+    assert _extract_openai_logprobs(
+        {"choices": [{"logprobs": {"content": [{"token": "A", "logprob": -0.2}]}}]}
+    ) == [{"A": -0.2}]
+    with pytest.raises(ValueError, match="non-empty"):
+        make_openai_http_upstream("   ")
+
+    # Spin up a tiny local stub vLLM HTTP server on an ephemeral port.
+    received_bodies: list[dict[str, Any]] = []
+    received_auth: list[str | None] = []
+
+    class _StubVllmHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+            received_bodies.append(body)
+            received_auth.append(self.headers.get("Authorization"))
+            reply = {
+                "id": "chatcmpl-stub",
+                "object": "chat.completion",
+                "model": body.get("model", "stub"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Final answer: A"},
+                        "logprobs": {
+                            "content": [
+                                {
+                                    "token": "A",
+                                    "logprob": -0.12,
+                                    "top_logprobs": [
+                                        {"token": "A", "logprob": -0.12},
+                                        {"token": "B", "logprob": -2.10},
+                                    ],
+                                }
+                            ]
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+            }
+            raw = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    stub_server = ThreadingHTTPServer(("127.0.0.1", 0), _StubVllmHandler)
+    stub_port = stub_server.server_address[1]
+    stub_thread = threading.Thread(
+        target=stub_server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    stub_thread.start()
+
+    try:
+        upstream_url = f"http://127.0.0.1:{stub_port}/v1"
+        profile = IsolationProfile(
+            name="mimic-http-proxy",
+            dataset_tier=DatasetTier.CREDENTIALED,
+            capture_logprobs=True,
+        )
+        upstream_fn = make_openai_http_upstream(
+            upstream_url, api_key="local-secret", inject_top_logprobs=5
+        )
+        trace_file = tmp_path / "traces.jsonl"
+
+        def shadow_hook(_req: InterceptionRequest, out: dict[str, Any]) -> dict[str, Any]:
+            return {"flagged": True, "n_lps": len(out.get("top_k_logprobs", []))}
+
+        def gate_hook(req: InterceptionRequest) -> tuple[bool, str, dict[str, Any] | None]:
+            if req.payload.get("block_me"):
+                return False, "gated_by_policy", None
+            return True, "", None
+
+        with HostInterceptionProxy(
+            profile,
+            upstream=upstream_fn,
+            tool_gate_hooks=(gate_hook,),
+            shadow_hooks=(shadow_hook,),
+        ) as proxy:
+            # Non-loopback host bind is refused.
+            with pytest.raises(ValueError, match="loopback only"):
+                proxy.start_http_server("0.0.0.0", 0, upstream_base_url=upstream_url)
+
+            host, port = proxy.start_http_server(
+                "127.0.0.1", 0, upstream_base_url=upstream_url, trace_out=trace_file
+            )
+            base = f"http://{host}:{port}"
+
+            # Health check & 404 GET/POST
+            with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
+                assert json.loads(r.read().decode("utf-8"))["status"] == "ok"
+            with pytest.raises(urllib.error.HTTPError) as exc_404g:
+                urllib.request.urlopen(f"{base}/nope", timeout=5)
+            assert exc_404g.value.code == 404
+            with pytest.raises(urllib.error.HTTPError) as exc_404p:
+                urllib.request.urlopen(
+                    urllib.request.Request(f"{base}/nope", data=b"{}", method="POST"), timeout=5
+                )
+            assert exc_404p.value.code == 404
+
+            # Valid chat completion forwards to stub vLLM, injects top_logprobs, records shadow
+            # flags on host trace, and strips unrequested logprobs + shadow_flags from reply.
+            req_obj = urllib.request.Request(
+                f"{base}/v1/chat/completions",
+                data=json.dumps(
+                    {"model": "Qwen/Qwen2.5-32B", "messages": [{"role": "user", "content": "hi"}]}
+                ).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Session-Id": "arm-e-s1",
+                    "X-Turn-Index": "not-an-int",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_obj, timeout=5) as r:
+                out_json = json.loads(r.read().decode("utf-8"))
+            assert out_json["choices"][0]["message"]["content"] == "Final answer: A"
+            assert "logprobs" not in out_json["choices"][0]
+            assert "shadow_flags" not in out_json
+            assert received_bodies[-1]["logprobs"] is True
+            assert received_bodies[-1]["top_logprobs"] == 5
+            assert received_auth[-1] == "Bearer local-secret"
+            assert proxy.traces[-1].top_k_logprobs == ({"A": -0.12, "B": -2.10},)
+            assert proxy.traces[-1].shadow_flags == ({"flagged": True, "n_lps": 1},)
+            assert trace_file.is_file() and len(trace_file.read_text().splitlines()) == 1
+
+            # Blocked tool gate returns HTTP 403.
+            with pytest.raises(urllib.error.HTTPError) as exc_403:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"{base}/v1/chat/completions",
+                        data=json.dumps({"block_me": True}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            assert exc_403.value.code == 403
+
+            # Bad JSON & non-object JSON return HTTP 400; oversized returns HTTP 413.
+            for bad_body in (b"{broken", b"[1, 2]"):
+                with pytest.raises(urllib.error.HTTPError) as exc_400:
+                    urllib.request.urlopen(
+                        urllib.request.Request(
+                            f"{base}/v1/chat/completions", data=bad_body, method="POST"
+                        ),
+                        timeout=5,
+                    )
+                assert exc_400.value.code == 400
+
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.putrequest("POST", "/v1/chat/completions")
+            conn.putheader("Content-Length", str(1_048_576 + 5))
+            conn.endheaders()
+            assert conn.getresponse().status == 413
+            conn.close()
+
+        # Default mock upstream synthesizes OpenAI envelope; upstream error returns 502.
+        with HostInterceptionProxy(profile) as mock_proxy:
+            h2, p2 = mock_proxy.start_http_server("127.0.0.1", 0, upstream_base_url=upstream_url)
+            with urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://{h2}:{p2}/chat/completions",
+                    data=json.dumps({"model": "mock"}).encode("utf-8"),
+                    method="POST",
+                ),
+                timeout=5,
+            ) as r:
+                mock_out = json.loads(r.read().decode("utf-8"))
+            assert mock_out["object"] == "chat.completion"
+
+        def fail_upstream(_: InterceptionRequest) -> dict[str, Any]:
+            raise RuntimeError("vllm crashed")
+
+        with HostInterceptionProxy(profile, upstream=fail_upstream) as err_proxy:
+            h3, p3 = err_proxy.start_http_server("127.0.0.1", 0, upstream_base_url=upstream_url)
+            with pytest.raises(urllib.error.HTTPError) as exc_502:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://{h3}:{p3}/v1/chat/completions",
+                        data=json.dumps({"model": "mock"}).encode("utf-8"),
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            assert exc_502.value.code == 502
+    finally:
+        stub_server.shutdown()
+        stub_server.server_close()
+        stub_thread.join(timeout=2.0)
