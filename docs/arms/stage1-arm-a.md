@@ -44,7 +44,11 @@ mcharness run-arm stage1-arm-a --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress) — eICU Demo & Confirmatory MIMIC-IV
 
-- **Hardware routing:** `stage1-leak-test` defaults to **`orcd-cpu`** (`mit_normal`, 8 CPUs, 32G — zero GPU QOS consumed); `stage1-bridge` & `stage1-arm-a` default to **`orcd-l40s-1`** (`mit_normal_gpu`, 1× L40S 48 GB) with `--preemptable` fallback to **`orcd-h200-1` / `orcd-a100-1`** (excluding `node1700,node1801,node3801`).
+- **Hardware routing:** `stage1-leak-test` defaults to **`orcd-cpu`** (`mit_normal`, 8 CPUs, 32G — or `--hardware orcd-quicktest` on `mit_quicktest` for <15 min instant smoke); `stage1-bridge` & `stage1-arm-a` default to **`orcd-l40s-1`** (`mit_normal_gpu`, 1× L40S 48 GB) with `--preemptable` fallback to **`orcd-h200-1` / `orcd-a100-1`** (`#SBATCH --requeue`, excluding `node1700,node1801,node3801`).
+- **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
+  - Any MIT-email contributor gets free access by logging in once at [orcd-ood.mit.edu](https://orcd-ood.mit.edu) ([Getting Started](https://orcd-docs.mit.edu/getting-started/)).
+  - **Fastest queue:** Prefer `L40S` (53× 4-L40S public nodes on `mit_normal_gpu`) and keep time `<= 6h` (`mit_normal_gpu` public cap) with 6 CPUs/GPU ([ORCD Best Practices](https://orcd-docs.mit.edu/running-jobs/best-practices/)). Use `mit_quicktest` (15m) for quick Gate 0 structural verification.
+  - Keep Stage 1 SHA-256 call caches in `~/orcd/pool` (`/orcd/pool/005/$USER`, 1 TB) — never `$HOME` (200 GB flash) — so `--requeue` resumes cleanly if preempted ([ORCD Filesystems](https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/)).
 
 ```bash
 # Generate zero-egress ORCD SLURM scripts (:ro /orcd/pool/006/lceli_shared)

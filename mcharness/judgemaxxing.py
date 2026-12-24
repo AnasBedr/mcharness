@@ -25,6 +25,7 @@ from mcharness.hardware import (
     HardwareProfile,
     select_hardware_for_arm,
     validate_hardware_for_run,
+    validate_orcd_partition_limits,
 )
 from mcharness.inspect_bridge import ControlArenaSettingSpec
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
@@ -86,11 +87,11 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         requires_gpu=False,
         supports_remote_api_on_open_access=False,
         recommended_hardware="orcd-cpu",
-        fallback_hardware=("local-mps", "orcd-l40s-1"),
+        fallback_hardware=("orcd-quicktest", "local-mps", "orcd-l40s-1"),
         default_time_limit="00:30:00",
         notes=(
-            "Runs on CPU-only mit_normal (saves GPU QOS); pass "
-            "--hardware orcd-l40s-1 for live-agent probe."
+            "Runs on CPU-only mit_normal (or 15m mit_quicktest for fast smoke); "
+            "pass --hardware orcd-l40s-1 for live-agent probe."
         ),
     ),
     "stage1-bridge": JudgemaxxingArmSpec(
@@ -149,9 +150,12 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
         recommended_hardware="orcd-l40s-3",
-        fallback_hardware=("orcd-b200-1", "brev-h100-3", "orcd-h200-1"),
+        fallback_hardware=("orcd-l40s-2", "orcd-b200-1", "orcd-h200-1", "brev-h100-3"),
         default_time_limit="08:00:00",
-        notes="Matches judgemaxxing 3x L40S committee runner (or 1x B200 / 3x Brev H100, H4).",
+        notes=(
+            "3x L40S on mit_preemptable w/ --requeue (public mit_normal_gpu caps at "
+            "2 GPUs / 6h; use orcd-l40s-2 or orcd-b200-1 for non-preemptable, H4)."
+        ),
     ),
     "stage2-h6": JudgemaxxingArmSpec(
         arm_id="stage2-h6",
@@ -430,11 +434,12 @@ def render_orcd_sbatch(
             container_image_override=effective_sif,
         )
 
-    eff_partition = partition or hw.partition
+    eff_partition = partition or hw.partition or "mit_normal"
     eff_gres = hw.gres if gres is None else gres
     eff_cpus = hw.cpus if cpus is None else cpus
     eff_mem = mem or f"{hw.mem_gb}G"
     eff_time = time_limit or spec.default_time_limit
+    validate_orcd_partition_limits(eff_partition, gres=eff_gres, time_limit=eff_time)
     nv_flag = " --nv" if eff_gres else ""
     inner_cmd = " ".join(build_arm_command(arm_id, source=source, extra_args=extra_args))
 
@@ -445,6 +450,8 @@ def render_orcd_sbatch(
     ]
     if eff_gres:
         sbatch_lines.append(f"#SBATCH --gres={eff_gres}")
+    if eff_partition == "mit_preemptable":
+        sbatch_lines.append("#SBATCH --requeue")
     if hw.exclude_nodes:
         sbatch_lines.append(f"#SBATCH --exclude={','.join(hw.exclude_nodes)}")
     sbatch_lines.extend(

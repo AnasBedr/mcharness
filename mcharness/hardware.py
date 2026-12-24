@@ -28,7 +28,17 @@ LEGACY_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.
 MODERN_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.37.0-nightly.sif"
 ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = ("node1700", "node1801", "node3801")
 
+# Verified MIT ORCD Engaging public partition caps (https://orcd-docs.mit.edu/running-jobs/overview/)
+ORCD_PUBLIC_PARTITION_LIMITS: dict[str, tuple[int, int]] = {
+    # partition -> (max_gpus, max_minutes)
+    "mit_quicktest": (0, 15),
+    "mit_normal": (0, 12 * 60),
+    "mit_normal_gpu": (2, 6 * 60),
+    "mit_preemptable": (4, 48 * 60),
+}
+
 _VLLM_VER_RE = re.compile(r"vllm[-_]?(\d+)\.(\d+)", re.IGNORECASE)
+_SLURM_TIME_RE = re.compile(r"^(?:(?P<d>\d+)-)?(?P<h>\d+):(?P<m>\d{2}):(?P<s>\d{2})$")
 
 
 @dataclass(frozen=True)
@@ -85,6 +95,25 @@ class HardwareProfile:
 
 
 HARDWARE_FLEET: dict[str, HardwareProfile] = {
+    "orcd-quicktest": HardwareProfile(
+        profile_id="orcd-quicktest",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="none",
+        gpu_count=0,
+        vram_gb_per_gpu=0,
+        cpus=4,
+        mem_gb=16,
+        cuda_arch="none",
+        allows_credentialed_data=True,
+        partition="mit_quicktest",
+        gres=None,
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes=(
+            "Fast 15-min CPU-only mit_quicktest partition for Gate 0 smoke & "
+            "export checks (zero GPU QOS)."
+        ),
+    ),
     "orcd-cpu": HardwareProfile(
         profile_id="orcd-cpu",
         platform="mit_orcd",
@@ -120,6 +149,25 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         default_container_image=LEGACY_ORCD_VLLM_SIF,
         notes="Workhorse 48 GB Ada GPU matching judgemaxxing Stage 1 & Arm E ORCD scripts.",
     ),
+    "orcd-l40s-2": HardwareProfile(
+        profile_id="orcd-l40s-2",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="L40S",
+        gpu_count=2,
+        vram_gb_per_gpu=48,
+        cpus=12,
+        mem_gb=96,
+        cuda_arch="sm_89",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:l40s:2",
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes=(
+            "2x L40S (96 GB total) within mit_normal_gpu public 2-GPU / 6h cap "
+            "(53x 4-L40S nodes on Engaging)."
+        ),
+    ),
     "orcd-l40s-3": HardwareProfile(
         profile_id="orcd-l40s-3",
         platform="mit_orcd",
@@ -131,10 +179,14 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         mem_gb=96,
         cuda_arch="sm_89",
         allows_credentialed_data=True,
-        partition="mit_normal_gpu",
+        partition="mit_preemptable",
         gres="gpu:l40s:3",
+        exclude_nodes=ORCD_PREEMPTABLE_EXCLUDE,
         default_container_image=LEGACY_ORCD_VLLM_SIF,
-        notes="3x L40S (144 GB total) matching judgemaxxing Arm C 3-family committee sbatch.",
+        notes=(
+            "3x L40S (144 GB total) on mit_preemptable w/ --requeue (required for "
+            "3-4 GPUs or >6h on public ORCD partitions)."
+        ),
     ),
     "orcd-a100-1": HardwareProfile(
         profile_id="orcd-a100-1",
@@ -240,7 +292,10 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         allows_credentialed_data=True,
         default_container_image=None,
         min_torch_version=(2, 6),
-        notes="Single H100 80GB on shared NVIDIA Brev Linux host (/data/AGORA, /data/JAMBA).",
+        notes=(
+            "Single H100 80GB on shared NVIDIA Brev host (grant ends Dec 31; "
+            "prefer free MIT ORCD for MIT-email contributors)."
+        ),
     ),
     "brev-h100-3": HardwareProfile(
         profile_id="brev-h100-3",
@@ -255,7 +310,10 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         allows_credentialed_data=True,
         default_container_image=None,
         min_torch_version=(2, 6),
-        notes="3x H100 80GB HBM3 on shared NVIDIA Brev host (verified in AGORA capacity report).",
+        notes=(
+            "3x H100 80GB on shared NVIDIA Brev host (grant ends Dec 31; "
+            "prefer free MIT ORCD for MIT-email contributors)."
+        ),
     ),
     "modal-overflow": HardwareProfile(
         profile_id="modal-overflow",
@@ -304,6 +362,53 @@ def parse_vllm_version_from_image(image: str | None) -> tuple[int, int] | None:
     if not match:
         return None
     return (int(match.group(1)), int(match.group(2)))
+
+
+def parse_slurm_time_minutes(time_limit: str) -> int:
+    """Parse ``HH:MM:SS`` or ``D-HH:MM:SS`` SLURM wall-time string into minutes."""
+    match = _SLURM_TIME_RE.match(time_limit.strip())
+    if not match:
+        raise ValueError(f"Invalid SLURM time limit {time_limit!r}; expected [D-]HH:MM:SS")
+    days = int(match.group("d") or 0)
+    hours = int(match.group("h"))
+    minutes = int(match.group("m"))
+    seconds = int(match.group("s"))
+    return days * 24 * 60 + hours * 60 + minutes + (1 if seconds > 0 else 0)
+
+
+def parse_gres_gpu_count(gres: str | None) -> int:
+    """Extract integer GPU count from a SLURM ``--gres`` spec such as ``gpu:l40s:3``."""
+    if not gres:
+        return 0
+    parts = gres.split(":")
+    try:
+        return int(parts[-1])
+    except ValueError as exc:
+        raise ValueError(f"Cannot parse GPU count from gres={gres!r}") from exc
+
+
+def validate_orcd_partition_limits(
+    partition: str,
+    *,
+    gres: str | None,
+    time_limit: str,
+) -> None:
+    """Fail closed if a job exceeds MIT ORCD Engaging public partition caps."""
+    if partition not in ORCD_PUBLIC_PARTITION_LIMITS:
+        return
+    max_gpus, max_minutes = ORCD_PUBLIC_PARTITION_LIMITS[partition]
+    req_gpus = parse_gres_gpu_count(gres)
+    req_minutes = parse_slurm_time_minutes(time_limit)
+    if req_gpus > max_gpus:
+        raise ValueError(
+            f"Requested {req_gpus} GPU(s) on {partition!r} exceeds MIT ORCD public limit "
+            f"({max_gpus} GPU(s)); use mit_preemptable (up to 4 GPUs) or --preemptable."
+        )
+    if req_minutes > max_minutes:
+        raise ValueError(
+            f"Requested time {time_limit!r} ({req_minutes}m) on {partition!r} exceeds MIT ORCD "
+            f"public limit ({max_minutes}m); use mit_preemptable (up to 48h) or shorten --time."
+        )
 
 
 def validate_hardware_for_run(

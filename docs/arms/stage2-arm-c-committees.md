@@ -33,7 +33,10 @@ mcharness run-arm stage2-arm-c --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
-- **Hardware routing:** Defaults to **`orcd-l40s-3`** (`mit_normal_gpu`, `gpu:l40s:3`, 12 CPUs, 96G, 8h — matching `judgemaxxing/scripts/orcd_arm_c_committees_eicu.sbatch`), with fallbacks to `orcd-b200-1`, `brev-h100-3`, or `--preemptable` (`orcd-h200-1`).
+- **Hardware routing:** Defaults to **`orcd-l40s-3`** on **`mit_preemptable`** (`gpu:l40s:3`, 12 CPUs, 96G, 8h, `#SBATCH --requeue`, excluding `node1700,node1801,node3801`), with fallbacks to **`orcd-l40s-2`** (`mit_normal_gpu`, 2 GPUs / `<= 6h`), **`orcd-b200-1`**, or **`orcd-h200-1`**.
+- **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
+  - Public `mit_normal_gpu` caps jobs at **2 GPUs and 6 hours** ([ORCD Scheduler Overview](https://orcd-docs.mit.edu/running-jobs/overview/)), so 3-GPU / 8h multi-family committee runs belong on **`mit_preemptable`** (up to 4 GPUs / 48h) with `#SBATCH --requeue` + SHA-256 call cache resumption.
+  - Keep CPU requests at `4 CPUs/GPU` (12 CPUs for 3× L40S) to match Slurm's per-GPU core reservation ([ORCD Best Practices](https://orcd-docs.mit.edu/running-jobs/best-practices/)).
 
 ```bash
 mcharness render-sbatch stage2-arm-c --source eicu --out work/arm_c_committees.sbatch

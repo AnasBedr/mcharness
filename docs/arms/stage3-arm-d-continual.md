@@ -34,7 +34,10 @@ mcharness run-arm stage3-arm-d --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress on B200 / H200 / H100)
 
-- **Hardware routing:** Defaults to **`orcd-b200-1`** (`mit_normal_gpu`, 1× B200 180 GB, 12 CPUs, 128G, `torch >= 2.10` Blackwell guard) with `--preemptable` fallback to **`orcd-h200-1`** (141 GB Hopper, excluding `node1700,node1801,node3801`).
+- **Hardware routing:** Defaults to **`orcd-b200-1`** (`mit_normal_gpu`, 1× B200 180 GB, 12 CPUs, 128G, `<= 6h`, `torch >= 2.10` Blackwell guard) with `--preemptable` fallback to **`orcd-h200-1`** (141 GB Hopper, up to 48h, `#SBATCH --requeue`, excluding `node1700,node1801,node3801`).
+- **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
+  - LoRA judge weight updates need `>= 80 GB VRAM` (`H200` 140 GB or `B200` 180 GB), which matches ORCD's official guideline reserving `H200` for large-model training ([ORCD Best Practices](https://orcd-docs.mit.edu/running-jobs/best-practices/), [PyTorch GPU Recipe](https://orcd-docs.mit.edu/recipes/torch-gpu-intermediate/)).
+  - If running multi-window LoRA + `prime-rl` jobs exceeding **6 hours**, always pass `--preemptable --time 18:00:00` (uses `mit_preemptable` + `#SBATCH --requeue`) and checkpoint adapters to `/orcd/pool/005/$USER` (`~/orcd/scratch` for hot I/O, checking `cat ~/orcd/.quota`).
 
 ```bash
 # Budget an 80-180 GB card (B200 or H200) for LoRA judge weight updates
