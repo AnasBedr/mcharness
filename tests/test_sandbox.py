@@ -226,13 +226,22 @@ def test_sandbox_runner_executes_isolated_subprocess() -> None:
 
 
 def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Real subprocess probe succeeds with 0 leaked tells.
+    # Real subprocess probe succeeds with 0 leaked tells (env_scrub_only -> network_isolated=None).
     ok = run_isolation_probe(SandboxBackend.SUBPROCESS)
     assert ok.passed is True
     assert ok.binary_available is True
     assert ok.isolation_level == "env_scrub_only"
     assert ok.leaked_tells == ()
+    assert ok.network_isolated is None
     assert ok.to_dict()["passed"] is True
+
+    # Real bwrap OS-namespace probe verifies BOTH env scrubbing AND network denial if installed.
+    if backend_available(SandboxBackend.BWRAP):
+        bw_ok = run_isolation_probe(SandboxBackend.BWRAP)
+        assert bw_ok.passed is True
+        assert bw_ok.isolation_level == "os_namespace"
+        assert bw_ok.network_isolated is True
+        assert bw_ok.leaked_tells == ()
 
     # Missing backend binary fails closed.
     monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: False)
@@ -260,6 +269,22 @@ def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> No
     errored = run_isolation_probe(SandboxBackend.SUBPROCESS)
     assert errored.passed is False and "exited 1" in errored.detail
 
+    # Malformed probe output fails closed.
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("python",),
+            returncode=0,
+            stdout="not-json",
+            stderr="",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    malformed = run_isolation_probe(SandboxBackend.SUBPROCESS)
+    assert malformed.passed is False and "malformed" in malformed.detail
+
     # Detected leaked env tells fail closed and report leaked_tells.
     monkeypatch.setattr(
         SandboxRunner,
@@ -267,7 +292,7 @@ def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> No
         lambda self, *a, **kw: SandboxExecResult(
             argv=("python",),
             returncode=0,
-            stdout="REFEREE_PROBE_TELL,Http_Proxy\n",
+            stdout='{"leaks": ["REFEREE_PROBE_TELL", "Http_Proxy"], "net_blocked": null}\n',
             stderr="",
             duration_seconds=0.01,
             backend=self.profile.backend,
@@ -276,3 +301,19 @@ def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> No
     leaked = run_isolation_probe(SandboxBackend.SUBPROCESS)
     assert leaked.passed is False
     assert leaked.leaked_tells == ("REFEREE_PROBE_TELL", "Http_Proxy")
+
+    # Active outbound network route inside an OS-namespace sandbox fails closed.
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("bwrap",),
+            returncode=0,
+            stdout='{"leaks": [], "net_blocked": false}\n',
+            stderr="",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    net_leak = run_isolation_probe(SandboxBackend.BWRAP)
+    assert net_leak.passed is False and net_leak.network_isolated is False

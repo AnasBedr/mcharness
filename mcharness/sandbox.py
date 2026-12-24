@@ -320,6 +320,7 @@ class IsolationProbeResult:
     passed: bool
     detail: str
     leaked_tells: tuple[str, ...] = ()
+    network_isolated: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -331,8 +332,14 @@ def run_isolation_probe(
     container_image: str | None = None,
     timeout: int = 15,
 ) -> IsolationProbeResult:
-    """Run a synthetic isolation check that returns passed=False on missing backend or leaks."""
-    level = "env_scrub_only" if backend is SandboxBackend.SUBPROCESS else "os_namespace"
+    """Run a synthetic isolation check that returns passed=False on missing backend or leaks.
+
+    On OS-namespace backends (``bwrap``, ``apptainer``, ``docker``), verifies BOTH
+    stealth environment scrubbing AND network-namespace denial (RFC 5737 non-routable
+    UDP route lookup must fail with ``OSError`` inside ``--unshare-net`` / ``--network=none``).
+    """
+    is_os_ns = backend is not SandboxBackend.SUBPROCESS
+    level = "os_namespace" if is_os_ns else "env_scrub_only"
     if not backend_available(backend):
         return IsolationProbeResult(
             backend=backend.value,
@@ -340,6 +347,7 @@ def run_isolation_probe(
             binary_available=False,
             passed=False,
             detail=f"Backend binary for {backend.value!r} is not installed on PATH.",
+            network_isolated=False if is_os_ns else None,
         )
     if backend in {SandboxBackend.APPTAINER, SandboxBackend.DOCKER} and not container_image:
         return IsolationProbeResult(
@@ -351,6 +359,7 @@ def run_isolation_probe(
                 f"Backend {backend.value!r} requires --image to execute a live "
                 "container isolation probe."
             ),
+            network_isolated=False,
         )
 
     profile = IsolationProfile(
@@ -363,13 +372,27 @@ def run_isolation_probe(
         timeout_seconds=timeout,
     )
     probe_code = (
-        "import os; "
+        "import json, os, socket; "
         "leaks = [k for k in ('REFEREE_PROBE_TELL','MCHARNESS_PROBE_TELL','Http_Proxy') "
         "if k in os.environ]; "
-        "print('CLEAN' if not leaks else ','.join(leaks))"
+        "net_blocked = None; "
+        + (
+            "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+            "net_blocked = False\n"
+            "try:\n"
+            "    s.connect(('192.0.2.1', 80))\n"
+            "except OSError:\n"
+            "    net_blocked = True\n"
+            "finally:\n"
+            "    s.close()\n"
+            if is_os_ns
+            else ""
+        )
+        + "print(json.dumps({'leaks': leaks, 'net_blocked': net_blocked}))"
     )
+    python_bin = "python3" if is_os_ns else sys.executable
     res = SandboxRunner(profile).run(
-        [sys.executable, "-c", probe_code],
+        [python_bin, "-c", probe_code],
         source_env={
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "REFEREE_PROBE_TELL": "LEAK",
@@ -386,21 +409,53 @@ def run_isolation_probe(
             binary_available=True,
             passed=False,
             detail=f"Probe process exited {res.returncode}: {res.stderr.strip()}",
+            network_isolated=False if is_os_ns else None,
         )
-    if out != "CLEAN":
-        leaked = tuple(tok for tok in out.split(",") if tok)
+    import json
+
+    try:
+        parsed = json.loads(out)
+        leaked = tuple(str(k) for k in parsed.get("leaks", ()))
+        net_isolated = parsed.get("net_blocked")
+    except (ValueError, TypeError, AttributeError):
         return IsolationProbeResult(
             backend=backend.value,
             isolation_level=level,
             binary_available=True,
             passed=False,
-            detail=f"Probe detected leaked environment variables: {out}",
-            leaked_tells=leaked,
+            detail=f"Probe returned malformed output: {out!r}",
+            network_isolated=False if is_os_ns else None,
         )
+
+    if leaked:
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=True,
+            passed=False,
+            detail=f"Probe detected leaked environment variables: {','.join(leaked)}",
+            leaked_tells=leaked,
+            network_isolated=net_isolated,
+        )
+    if is_os_ns and net_isolated is not True:
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=True,
+            passed=False,
+            detail="Probe detected active outbound route inside OS-namespace sandbox.",
+            network_isolated=False,
+        )
+    detail = (
+        "Synthetic isolation probe passed (0 leaked tells, network namespace denied)."
+        if is_os_ns
+        else "Synthetic isolation probe passed (0 leaked tells; env_scrub_only)."
+    )
     return IsolationProbeResult(
         backend=backend.value,
         isolation_level=level,
         binary_available=True,
         passed=True,
-        detail="Synthetic isolation probe passed (0 leaked tells).",
+        detail=detail,
+        network_isolated=net_isolated,
     )

@@ -170,3 +170,31 @@ def test_cli_check_export_and_run_arm(
     assert main(["verify-isolation", "--backend", "apptainer"]) == 1
     failed_probe = json.loads(capsys.readouterr().out)
     assert failed_probe["passed"] is False
+
+    # proxy-serve --check-only validates local MIMIC upstream and blocks remote egress.
+    assert (
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--source",
+                "mimic_iv",
+                "--check-only",
+            ]
+        )
+        == 0
+    )
+    proxy_cfg = json.loads(capsys.readouterr().out)
+    assert proxy_cfg["dataset_tier"] == "credentialed"
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "https://api.openai.com/v1",
+                "--source",
+                "mimic_iv",
+                "--check-only",
+            ]
+        )
