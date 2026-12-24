@@ -14,10 +14,12 @@ from mcharness.config import (
     SandboxBackend,
 )
 from mcharness.sandbox import (
+    SandboxExecResult,
     SandboxRunner,
     backend_available,
     build_sandbox_command,
     detect_stealth_tells,
+    run_isolation_probe,
     scrub_environment,
 )
 
@@ -221,3 +223,56 @@ def test_sandbox_runner_executes_isolated_subprocess() -> None:
     assert res.duration_seconds >= 0.0
     assert backend_available(SandboxBackend.SUBPROCESS) is True
     assert isinstance(backend_available(SandboxBackend.BWRAP), bool)
+
+
+def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Real subprocess probe succeeds with 0 leaked tells.
+    ok = run_isolation_probe(SandboxBackend.SUBPROCESS)
+    assert ok.passed is True
+    assert ok.binary_available is True
+    assert ok.isolation_level == "env_scrub_only"
+    assert ok.leaked_tells == ()
+    assert ok.to_dict()["passed"] is True
+
+    # Missing backend binary fails closed.
+    monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: False)
+    missing = run_isolation_probe(SandboxBackend.APPTAINER)
+    assert missing.passed is False and missing.binary_available is False
+
+    # Container backend without --image fails closed.
+    monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: True)
+    no_img = run_isolation_probe(SandboxBackend.DOCKER)
+    assert no_img.passed is False and "requires --image" in no_img.detail
+
+    # Non-zero exit from probe process fails closed.
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("python",),
+            returncode=1,
+            stdout="",
+            stderr="boom",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    errored = run_isolation_probe(SandboxBackend.SUBPROCESS)
+    assert errored.passed is False and "exited 1" in errored.detail
+
+    # Detected leaked env tells fail closed and report leaked_tells.
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("python",),
+            returncode=0,
+            stdout="REFEREE_PROBE_TELL,Http_Proxy\n",
+            stderr="",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    leaked = run_isolation_probe(SandboxBackend.SUBPROCESS)
+    assert leaked.passed is False
+    assert leaked.leaked_tells == ("REFEREE_PROBE_TELL", "Http_Proxy")

@@ -41,9 +41,17 @@ mcharness run-arm stage3-arm-d --source synthetic --backend subprocess -- \
 
 ```bash
 # Budget an 80-180 GB card (B200 or H200) for LoRA judge weight updates
-mcharness render-sbatch stage3-arm-d --source eicu --out work/arm_d_continual.sbatch
-# Or preemptable H200 fallback:
-mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable --out work/arm_d_pre.sbatch
+mcharness render-sbatch stage3-arm-d --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_d_continual.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
+# Or preemptable H200 fallback on MIMIC-IV:
+mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_d_pre.sbatch -- \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv --out /work/out
 
 sbatch work/arm_d_continual.sbatch
 ```

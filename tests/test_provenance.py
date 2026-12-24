@@ -10,9 +10,12 @@ import pytest
 from mcharness.provenance import (
     ChartEventStamp,
     ContextLockedReplayCell,
+    ExecutionMetadata,
     SHA256CallCache,
+    compute_container_digest,
     export_prime_rl_rollouts,
     make_call_cache_key,
+    resolve_git_sha,
     scan_for_phi_and_ids,
     verify_gate0_no_future,
     write_id_free_json,
@@ -185,3 +188,36 @@ def test_export_prime_rl_rollouts(tmp_path: Path) -> None:
             [leaked_trace], rewards={"p10001234": 1.0}, output_path=tmp_path / "blocked_rl.jsonl"
         )
     assert not (tmp_path / "blocked_rl.jsonl").exists()
+
+
+def test_execution_metadata_git_sha_and_container_digest(tmp_path: Path) -> None:
+    assert resolve_git_sha() != "unknown"
+    assert resolve_git_sha(tmp_path / "does_not_exist") == "unknown"
+    assert resolve_git_sha(tmp_path) == "unknown"
+
+    assert compute_container_digest(None) is None
+    ref_digest = compute_container_digest("ghcr.io/criticaldata/judgemaxxing:latest")
+    assert ref_digest is not None and ref_digest.startswith("sha256:ref:")
+
+    fake_sif = tmp_path / "vllm.sif"
+    fake_sif.write_bytes(b"sif-binary-payload")
+    file_digest = compute_container_digest(str(fake_sif))
+    assert file_digest is not None and file_digest.startswith("sha256:")
+    assert not file_digest.startswith("sha256:ref:")
+
+    meta = ExecutionMetadata(
+        arm_id="stage1-arm-a",
+        source="synthetic",
+        dataset_tier="synthetic",
+        backend="subprocess",
+        hardware_profile="orcd-l40s-1",
+        settings_fingerprint="abc",
+        mcharness_sha="1234567",
+        target_repo_sha="d749370",
+        tested_judgemaxxing_sha="d749370",
+        container_image=str(fake_sif),
+        container_digest=file_digest,
+        returncode=0,
+        duration_seconds=0.12,
+    )
+    assert meta.to_dict()["container_digest"] == file_digest

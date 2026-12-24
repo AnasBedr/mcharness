@@ -55,7 +55,12 @@ For **MIMIC-IV 2.2**, compare open-weight tiers strictly **locally on ORCD** (de
   - Review [ORCD Data Security](https://orcd-docs.mit.edu/data-security/) before running any patient-derived dataset; keep `MIMIC-IV` strictly inside `--net --network=none` Apptainer containers ([ORCD Apptainer](https://orcd-docs.mit.edu/software/apptainer/)).
 
 ```bash
-mcharness render-sbatch stage2-h6 --source mimic_iv --out work/h6_mimic_local.sbatch
+# stage2-h6 configures local vLLM tiers via --agent after '--' (no silent mocks on mimic_iv)
+mcharness render-sbatch stage2-h6 --source mimic_iv --out work/h6_mimic_local.sbatch -- \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv \
+  --agent open:meta-llama/Llama-3.2-11B-Vision-Instruct@http://127.0.0.1:18000/v1 \
+  --agent open:Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1 \
+  --out /work/out
 ```
 
 ---

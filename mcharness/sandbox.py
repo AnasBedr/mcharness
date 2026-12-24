@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
 
@@ -306,3 +308,99 @@ class SandboxRunner:
             backend=self.profile.backend,
             stealth_tells_found=tells,
         )
+
+
+@dataclass(frozen=True)
+class IsolationProbeResult:
+    """Outcome of an active synthetic isolation verification probe."""
+
+    backend: str
+    isolation_level: str  # "os_namespace" | "env_scrub_only"
+    binary_available: bool
+    passed: bool
+    detail: str
+    leaked_tells: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def run_isolation_probe(
+    backend: SandboxBackend = SandboxBackend.SUBPROCESS,
+    *,
+    container_image: str | None = None,
+    timeout: int = 15,
+) -> IsolationProbeResult:
+    """Run a synthetic isolation check that returns passed=False on missing backend or leaks."""
+    level = "env_scrub_only" if backend is SandboxBackend.SUBPROCESS else "os_namespace"
+    if not backend_available(backend):
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=False,
+            passed=False,
+            detail=f"Backend binary for {backend.value!r} is not installed on PATH.",
+        )
+    if backend in {SandboxBackend.APPTAINER, SandboxBackend.DOCKER} and not container_image:
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=True,
+            passed=False,
+            detail=(
+                f"Backend {backend.value!r} requires --image to execute a live "
+                "container isolation probe."
+            ),
+        )
+
+    profile = IsolationProfile(
+        name=f"isolation-probe-{backend.value}",
+        dataset_tier=DatasetTier.SYNTHETIC,
+        backend=backend,
+        network_policy=NetworkPolicy.DENY_ALL,
+        container_image=container_image,
+        stealth_scrub_env=True,
+        timeout_seconds=timeout,
+    )
+    probe_code = (
+        "import os; "
+        "leaks = [k for k in ('REFEREE_PROBE_TELL','MCHARNESS_PROBE_TELL','Http_Proxy') "
+        "if k in os.environ]; "
+        "print('CLEAN' if not leaks else ','.join(leaks))"
+    )
+    res = SandboxRunner(profile).run(
+        [sys.executable, "-c", probe_code],
+        source_env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "REFEREE_PROBE_TELL": "LEAK",
+            "MCHARNESS_PROBE_TELL": "LEAK",
+            "Http_Proxy": "http://leak:8080",
+        },
+        timeout=timeout,
+    )
+    out = res.stdout.strip()
+    if not res.ok:
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=True,
+            passed=False,
+            detail=f"Probe process exited {res.returncode}: {res.stderr.strip()}",
+        )
+    if out != "CLEAN":
+        leaked = tuple(tok for tok in out.split(",") if tok)
+        return IsolationProbeResult(
+            backend=backend.value,
+            isolation_level=level,
+            binary_available=True,
+            passed=False,
+            detail=f"Probe detected leaked environment variables: {out}",
+            leaked_tells=leaked,
+        )
+    return IsolationProbeResult(
+        backend=backend.value,
+        isolation_level=level,
+        binary_available=True,
+        passed=True,
+        detail="Synthetic isolation probe passed (0 leaked tells).",
+    )

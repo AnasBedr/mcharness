@@ -150,7 +150,12 @@ def test_select_hardware_and_arm_routing() -> None:
     assert " --nv " not in gate0_sbatch
 
     # Arm C defaults to 3x L40S on mit_preemptable w/ --requeue (mit_normal_gpu caps 2 GPUs/6h).
-    arm_c_sbatch = render_orcd_sbatch("stage2-arm-c", source="eicu")
+    arm_c_sbatch = render_orcd_sbatch(
+        "stage2-arm-c",
+        source="eicu",
+        model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        base_url="http://127.0.0.1:18000/v1",
+    )
     assert "#SBATCH --partition=mit_preemptable" in arm_c_sbatch
     assert "#SBATCH --gres=gpu:l40s:3" in arm_c_sbatch
     assert "#SBATCH --requeue" in arm_c_sbatch
@@ -165,13 +170,25 @@ def test_select_hardware_and_arm_routing() -> None:
     assert "--gres=" not in qt_sbatch
 
     # Preemptable fallback picks mit_preemptable + excludes bad nodes from TabularJEPA.
-    arm_a_pre = render_orcd_sbatch("stage1-arm-a", source="mimic_iv", prefer_preemptable=True)
+    arm_a_pre = render_orcd_sbatch(
+        "stage1-arm-a",
+        source="mimic_iv",
+        prefer_preemptable=True,
+        model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        base_url="http://127.0.0.1:18000/v1",
+    )
     assert "#SBATCH --partition=mit_preemptable" in arm_a_pre
     assert f"#SBATCH --exclude={','.join(ORCD_PREEMPTABLE_EXCLUDE)}" in arm_a_pre
 
     # Override to non-SLURM host fails closed on render_orcd_sbatch.
     with pytest.raises(ValueError, match="not a MIT ORCD SLURM target"):
-        render_orcd_sbatch("stage1-arm-a", source="eicu", hardware="brev-h100-1")
+        render_orcd_sbatch(
+            "stage1-arm-a",
+            source="eicu",
+            hardware="brev-h100-1",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="http://127.0.0.1:18000/v1",
+        )
 
     # Override to legacy .sif with required_vllm_version=(0, 37) fails closed.
     with pytest.raises(ValueError, match="provides vLLM 0.10"):
@@ -180,6 +197,8 @@ def test_select_hardware_and_arm_routing() -> None:
             source="mimic_iv",
             vllm_sif=LEGACY_ORCD_VLLM_SIF,
             required_vllm_version=(0, 37),
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="http://127.0.0.1:18000/v1",
         )
 
     # Unsatisfiable VRAM constraint raises clearly.

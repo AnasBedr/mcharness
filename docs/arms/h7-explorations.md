@@ -41,7 +41,11 @@ mcharness run-arm h7-explorations --source synthetic --backend subprocess -- \
   - Verify `mcharness check-export` on `mit_quicktest` (`--hardware orcd-quicktest`) before committing aggregate strata JSONs ([ORCD Data Security](https://orcd-docs.mit.edu/data-security/)).
 
 ```bash
-mcharness render-sbatch h7-explorations --source eicu --out work/h7_explorations.sbatch
+mcharness render-sbatch h7-explorations --source eicu \
+  --model Qwen/Qwen2.5-32B-Instruct-AWQ \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/h7_explorations.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
 
 sbatch work/h7_explorations.sbatch
 ```

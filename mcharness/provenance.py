@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import re
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -299,3 +300,61 @@ def export_prime_rl_rollouts(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     return target
+
+
+def resolve_git_sha(repo_path: str | Path | None = None) -> str:
+    """Return short HEAD commit SHA for ``repo_path``, or ``'unknown'`` if unavailable."""
+    cwd = Path(repo_path) if repo_path is not None else Path(__file__).resolve().parents[1]
+    if not cwd.exists():
+        return "unknown"
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except OSError:  # pragma: no cover
+        return "unknown"
+    sha = out.stdout.strip()
+    return sha if out.returncode == 0 and sha else "unknown"
+
+
+def compute_container_digest(container_image: str | None) -> str | None:
+    """Return SHA-256 content digest for a local image file, or a stable ref digest."""
+    if not container_image:
+        return None
+    path = Path(container_image)
+    if path.is_file():
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+        return f"sha256:{digest.hexdigest()}"
+    ref_hash = hashlib.sha256(container_image.encode("utf-8")).hexdigest()
+    return f"sha256:ref:{ref_hash}"
+
+
+@dataclass(frozen=True)
+class ExecutionMetadata:
+    """Reproducibility provenance record persisted alongside ``mcharness run-arm``."""
+
+    arm_id: str
+    source: str
+    dataset_tier: str
+    backend: str
+    hardware_profile: str
+    settings_fingerprint: str
+    mcharness_sha: str
+    target_repo_sha: str
+    tested_judgemaxxing_sha: str
+    container_image: str | None
+    container_digest: str | None
+    returncode: int
+    duration_seconds: float
+    stealth_tells_found: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

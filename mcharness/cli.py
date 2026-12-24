@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mcharness import __version__
-from mcharness.config import SandboxBackend
+from mcharness.config import SandboxBackend, settings_fingerprint
 from mcharness.hardware import HARDWARE_FLEET
 from mcharness.inspect_bridge import build_inspect_sandbox_spec
 from mcharness.judgemaxxing import (
@@ -19,10 +19,10 @@ from mcharness.judgemaxxing import (
     build_control_arena_setting,
     render_orcd_sbatch,
     resolve_arm_hardware,
-    run_arm_isolated,
+    run_arm_with_metadata,
 )
 from mcharness.provenance import scan_for_phi_and_ids
-from mcharness.sandbox import backend_available, build_sandbox_command
+from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -64,6 +64,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sbatch.add_argument("--mem", default=None)
     p_sbatch.add_argument("--time", dest="time_limit", default=None)
     p_sbatch.add_argument("--vllm-sif", default=None)
+    p_sbatch.add_argument(
+        "--model", default=None, help="Explicit model ID (required on real data)."
+    )
+    p_sbatch.add_argument(
+        "--base-url",
+        default=None,
+        help="Local OpenAI-compatible server URL (required on real data).",
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -77,8 +85,30 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
     p_run.add_argument("--workdir", default=None)
     p_run.add_argument("--timeout", type=int, default=60)
+    p_run.add_argument(
+        "--meta-out",
+        default=None,
+        help="Optional path to write ID-free execution provenance JSON.",
+    )
 
-    sub.add_parser("verify-isolation", help="Report available isolation backends on this host.")
+    sub.add_parser(
+        "list-backends", help="Report available isolation backend binaries on this host."
+    )
+
+    p_verify = sub.add_parser(
+        "verify-isolation",
+        help="Run a synthetic isolation probe and return non-zero on failure.",
+    )
+    p_verify.add_argument(
+        "--backend",
+        default=SandboxBackend.SUBPROCESS.value,
+        choices=[b.value for b in SandboxBackend],
+    )
+    p_verify.add_argument(
+        "--image",
+        default=None,
+        help="Container image path/tag required when probing apptainer or docker.",
+    )
 
     p_check = sub.add_parser(
         "check-export",
@@ -137,7 +167,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         plan = {
             "arm": JUDGEMAXXING_ARMS[args.arm_id].to_dict(),
             "hardware": hw.to_dict(),
-            "settings_fingerprint": profile.fingerprint(),
+            "settings_fingerprint": settings_fingerprint(
+                {**profile.to_dict(), "extra_args": passthrough}
+            ),
             "isolation_profile": profile.to_dict(),
             "control_arena_setting": build_control_arena_setting(
                 args.arm_id, profile=profile
@@ -160,6 +192,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             mem=args.mem,
             time_limit=args.time_limit,
             vllm_sif=args.vllm_sif,
+            model=args.model,
+            base_url=args.base_url,
             extra_args=passthrough,
         )
         if args.out:
@@ -172,7 +206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "run-arm":
-        result = run_arm_isolated(
+        result, _ = run_arm_with_metadata(
             args.arm_id,
             source=args.source,
             backend=SandboxBackend(args.backend) if args.backend else None,
@@ -180,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             extra_args=passthrough,
             workdir=args.workdir,
             timeout=args.timeout,
+            meta_out=args.meta_out,
         )
         if result.stdout:
             sys.stdout.write(result.stdout)
@@ -187,10 +222,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(result.stderr)
         return result.returncode
 
-    if args.command == "verify-isolation":
+    if args.command == "list-backends":
         report = {b.value: backend_available(b) for b in SandboxBackend}
         print(json.dumps(report, indent=2))
         return 0
+
+    if args.command == "verify-isolation":
+        probe = run_isolation_probe(
+            SandboxBackend(args.backend),
+            container_image=args.image,
+        )
+        print(json.dumps(probe.to_dict(), indent=2))
+        return 0 if probe.passed else 1
 
     if args.command == "check-export":
         doc = json.loads(Path(args.json_path).read_text(encoding="utf-8"))

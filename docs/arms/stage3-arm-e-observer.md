@@ -41,9 +41,17 @@ mcharness run-arm stage3-arm-e --source synthetic --backend subprocess --workdir
   - Use [SSH Control Channels](https://orcd-docs.mit.edu/accessing-orcd/control-channels/) + daily [ORCD OnDemand](https://orcd-ood.mit.edu) login so monitoring long observer sweeps via `squeue -u "$USER"` skips repeated Duo prompts.
 
 ```bash
-mcharness render-sbatch stage3-arm-e --source eicu --out work/arm_e_observer.sbatch
+mcharness render-sbatch stage3-arm-e --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_e_observer.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
 # Or with B200 (180 GB) for 72B+ judges:
-mcharness render-sbatch stage3-arm-e --source eicu --hardware orcd-b200-1 --out work/arm_e_b200.sbatch
+mcharness render-sbatch stage3-arm-e --source eicu --hardware orcd-b200-1 \
+  --model Qwen/Qwen2.5-72B-Instruct-AWQ \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_e_b200.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
 
 sbatch work/arm_e_observer.sbatch
 ```
