@@ -34,7 +34,7 @@ def test_hardware_profile_validation_errors() -> None:
             cpus=8,
             mem_gb=32,
             cuda_arch="mps",
-            allows_credentialed_data=True,
+            allows_credentialed_data=False,
         )
     with pytest.raises(ValueError, match="non-negative"):
         HardwareProfile(
@@ -47,7 +47,7 @@ def test_hardware_profile_validation_errors() -> None:
             cpus=8,
             mem_gb=32,
             cuda_arch="mps",
-            allows_credentialed_data=True,
+            allows_credentialed_data=False,
         )
     with pytest.raises(ValueError, match="positive"):
         HardwareProfile(
@@ -60,7 +60,7 @@ def test_hardware_profile_validation_errors() -> None:
             cpus=0,
             mem_gb=32,
             cuda_arch="none",
-            allows_credentialed_data=True,
+            allows_credentialed_data=False,
         )
     with pytest.raises(ValueError, match="SLURM partition"):
         HardwareProfile(
@@ -75,19 +75,24 @@ def test_hardware_profile_validation_errors() -> None:
             cuda_arch="sm_89",
             allows_credentialed_data=True,
         )
-    with pytest.raises(ValueError, match="Modal cloud overflow"):
-        HardwareProfile(
-            profile_id="bad-modal",
-            platform="modal_cloud",
-            backend=SandboxBackend.DOCKER,
-            gpu_sku="H100",
-            gpu_count=1,
-            vram_gb_per_gpu=80,
-            cpus=8,
-            mem_gb=64,
-            cuda_arch="sm_90",
-            allows_credentialed_data=True,
-        )
+    for bad_platform, bad_backend in [
+        ("modal_cloud", SandboxBackend.DOCKER),
+        ("nvidia_brev", SandboxBackend.BWRAP),
+        ("local_mac", SandboxBackend.SUBPROCESS),
+    ]:
+        with pytest.raises(ValueError, match="institutional MIT ORCD"):
+            HardwareProfile(
+                profile_id=f"bad-{bad_platform}",
+                platform=bad_platform,
+                backend=bad_backend,
+                gpu_sku="H100",
+                gpu_count=1,
+                vram_gb_per_gpu=80,
+                cpus=8,
+                mem_gb=64,
+                cuda_arch="sm_90",
+                allows_credentialed_data=True,
+            )
 
 
 def test_hardware_lookup_and_vllm_version_parser() -> None:
@@ -105,10 +110,12 @@ def test_hardware_lookup_and_vllm_version_parser() -> None:
 
 
 def test_validate_hardware_guards_dua_blackwell_vllm_and_vram() -> None:
-    modal = get_hardware_profile("modal-overflow")
-    with pytest.raises(PermissionError, match="CREDENTIALED"):
-        validate_hardware_for_run(modal, dataset_tier=DatasetTier.CREDENTIALED)
-    validate_hardware_for_run(modal, dataset_tier=DatasetTier.OPEN_ACCESS)
+    for blocked_id in ("modal-overflow", "brev-h100-1", "brev-h100-3", "local-mps"):
+        hw = get_hardware_profile(blocked_id)
+        assert hw.allows_credentialed_data is False
+        with pytest.raises(PermissionError, match="CREDENTIALED"):
+            validate_hardware_for_run(hw, dataset_tier=DatasetTier.CREDENTIALED)
+        validate_hardware_for_run(hw, dataset_tier=DatasetTier.OPEN_ACCESS)
 
     b200 = get_hardware_profile("orcd-b200-1")
     with pytest.raises(ValueError, match="PyTorch 2.6"):

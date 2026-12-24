@@ -40,6 +40,27 @@ def test_phi_scanner_and_id_free_export(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="PHI/ID violations"):
         write_id_free_json(tmp_path / "blocked.json", dirty)
 
+    # All 12 judgemaxxing degeneracy.py PHI/ID patterns must be caught.
+    extended_leaks = [
+        {"hospitalid": 123},
+        {"wardid": 45},
+        {"note_id": "N999"},
+        {"study_id": "ST1"},
+        {"dicom_id": "DC1"},
+        {"patient_id": "9999"},
+        {"raw_note": "pt info"},
+        {"raw_text": "foo"},
+        {"clinical_note": "bar"},
+        {"msg": "subject_id=10001234 hadm_id:20001234"},
+        {"sec": "Brief Hospital Course: pt admitted"},
+        {"sec2": "Pertinent Results: Cr 2.1"},
+        {"sec3": "Service: MEDICINE"},
+        {"ind": "  Discharge Summary: text"},
+        {"upper": "P10001234 and S50001234"},
+    ]
+    for sample in extended_leaks:
+        assert scan_for_phi_and_ids(sample), f"Missed PHI/ID pattern: {sample}"
+
 
 def test_gate0_no_future_verifier() -> None:
     good_events = [
@@ -69,11 +90,26 @@ def test_gate0_no_future_verifier() -> None:
     assert bad.future_time_leaks == ("e3_late_store",)
     assert bad.canary_token_leaks == ("CANARY_FUTURE_99",)
 
+    # NaN timestamps and empty event lists must fail closed.
+    nan_bad = verify_gate0_no_future(
+        [ChartEventStamp("e_nan", charttime_min=float("nan"), storetime_min=10.0)],
+        cutoff_minutes=360.0,
+    )
+    assert nan_bad.passed is False and nan_bad.future_time_leaks == ("e_nan",)
+    empty_bad = verify_gate0_no_future([], cutoff_minutes=360.0)
+    assert empty_bad.passed is False
+    with pytest.raises(ValueError, match="cutoff_minutes"):
+        verify_gate0_no_future(good_events, cutoff_minutes=float("nan"))
+
 
 def test_sha256_cache_and_wp05_replay_cell(tmp_path: Path) -> None:
     k1 = make_call_cache_key(model="m1", prompt="hello", decoding={"temp": 0, "top_p": 1})
     k2 = make_call_cache_key(model="m1", prompt="hello", decoding={"top_p": 1, "temp": 0})
     assert k1 == k2
+    k_img = make_call_cache_key(
+        model="m1", prompt="hello", decoding={"temp": 0, "top_p": 1}, image_sha256="deadbeef"
+    )
+    assert k_img != k1
 
     cache_file = tmp_path / "calls.jsonl"
     cache = SHA256CallCache(cache_file)
@@ -134,3 +170,18 @@ def test_export_prime_rl_rollouts(tmp_path: Path) -> None:
     row = json.loads(lines[0])
     assert row["session_id"] == "s1" and row["reward"] == 1.0
     assert row["prompt_token_ids"] == [1, 2, 3]
+
+    # PHI/ID in prime-rl rollout session_id must fail closed before writing to disk.
+    leaked_trace = TraceRecord(
+        session_id="p10001234",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://127.0.0.1:8000/v1",
+        status="ok",
+        allowed=True,
+    )
+    with pytest.raises(ValueError, match="PHI/ID violations"):
+        export_prime_rl_rollouts(
+            [leaked_trace], rewards={"p10001234": 1.0}, output_path=tmp_path / "blocked_rl.jsonl"
+        )
+    assert not (tmp_path / "blocked_rl.jsonl").exists()

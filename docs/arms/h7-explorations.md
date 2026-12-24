@@ -4,7 +4,7 @@
 
 # Running Exploratory H7 (Mind-Attribution Logprobs, Vulnerability Strata & Agency RSA) on `mcharness`
 
-**Covers:** `h7-explorations` (Design Plan Section 6.5 — non-gating hooks piggybacking on Stage 1 Arm A, Stage 2 Arm B, and Stage 3 Arm E):
+**Covers:** `h7-explorations` (**planned / exploratory**, Design Plan Section 6.5, not yet implemented in `judgemaxxing`; currently aliases `judgemaxxing stage1-stream` as a placeholder harness entry):
 1. **Exploration 1 (Dual-Protocol Logprob Probing):** Capture next-token probability distributions alongside free-text generation on identical twin pairs.
 2. **Exploration 2 (Patient-Vulnerability Stratification):** Stratify existing windows by chart-recorded communicative/vulnerability status (intubated, sedated, comatose, low-GCS vs. lucid adults).
 3. **Exploration 3 (Pre-Deliberation Speaker Agency RSA):** Extract early-to-middle residual-stream activations for `"Think about {role}."` on Arm B H100 checkpoints.
@@ -35,7 +35,7 @@ mcharness run-arm h7-explorations --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
-- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with fallbacks to **`orcd-h200-1`** (`--preemptable`), **`orcd-l40s-1`**, or **`brev-h100-1`**.
+- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with MIT ORCD fallbacks to **`orcd-h200-1`** (`--preemptable`) or **`orcd-l40s-1`**.
 - **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
   - Exploration 1 (logprobs) and Exploration 2 (vulnerability strata) add zero extra GPU passes beyond Stage 1 (`orcd-l40s-1` suffices for `< 48 GB` models); Exploration 3 (speaker Agency RSA) runs single-sentence forward passes on the Arm B checkpoint (`orcd-h100-1` / `orcd-h200-1`).
   - Verify `mcharness check-export` on `mit_quicktest` (`--hardware orcd-quicktest`) before committing aggregate strata JSONs ([ORCD Data Security](https://orcd-docs.mit.edu/data-security/)).
@@ -51,5 +51,6 @@ sbatch work/h7_explorations.sbatch
 ## 4. Pre-Commit Verification (ID/PHI Gate)
 
 ```bash
-mcharness check-export work/out/h7_summary.json
+# Currently produces Stage 1 output until H7 hooks land in judgemaxxing:
+mcharness check-export work/out/stage1_summary.json
 ```

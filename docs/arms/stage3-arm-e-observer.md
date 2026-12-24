@@ -26,7 +26,7 @@ If a `blind` run accidentally leaks evaluation or referee tells through containe
 ```bash
 mcharness plan-arm stage3-arm-e --source synthetic --backend bwrap
 
-mcharness run-arm stage3-arm-e --source synthetic --backend subprocess -- \
+mcharness run-arm stage3-arm-e --source synthetic --backend subprocess --workdir /path/to/judgemaxxing -- \
   --model mock --placement shadow --cases-per-window 12 --seed 42 \
   --n-boot 1000 --out /tmp/jm_arm_e
 ```

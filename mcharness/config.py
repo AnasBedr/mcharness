@@ -127,7 +127,12 @@ class IsolationProfile:
                 f"Blocked remote endpoint {url!r}: network_policy={self.network_policy.value} "
                 "disallows outbound remote calls."
             )
-        host = (urlparse(url).hostname or "").lower()
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            raise PermissionError(
+                f"Blocked remote endpoint {url!r}: only http/https schemes are allowed."
+            )
+        host = (parsed.hostname or "").lower()
         allowed = {h.lower() for h in self.allowed_hosts}
         if host not in allowed:
             raise PermissionError(

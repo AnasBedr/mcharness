@@ -5,8 +5,10 @@ repositories (MIT ORCD SLURM partitions & GPUs, shared NVIDIA Brev multi-H100
 hosts, Modal overflow cloud GPUs, and local Apple Silicon / CPU workstations)
 and enforces fail-closed compatibility checks for:
 
-1. PhysioNet / MIMIC-IV DUA hardware eligibility (blocks Modal overflow on
-   ``DatasetTier.CREDENTIALED``).
+1. PhysioNet / MIMIC-IV DUA hardware eligibility: ``DatasetTier.CREDENTIALED``
+   runs strictly on approved institutional MIT ORCD compute with local
+   open-weight model servers (``vLLM``, ``llama.cpp``, ``Ollama``, or local
+   ``transformers``) and blocks external cloud GPUs and personal laptops.
 2. Blackwell ``sm_100`` / ``sm_120`` PyTorch version compatibility (prevents
    legacy ``torch 2.6.0+cu124`` failures on ORCD ``B200`` / ``RTX PRO 6000``).
 3. Containerized ``vLLM`` version checks (prevents pairing legacy ORCD
@@ -72,8 +74,10 @@ class HardwareProfile:
             raise ValueError("cpus and mem_gb must be positive")
         if self.platform == "mit_orcd" and not self.partition:
             raise ValueError("MIT ORCD hardware profiles require a SLURM partition")
-        if self.platform == "modal_cloud" and self.allows_credentialed_data:
-            raise ValueError("Modal cloud overflow cannot allow credentialed clinical data")
+        if self.platform != "mit_orcd" and self.allows_credentialed_data:
+            raise ValueError(
+                "Only approved institutional MIT ORCD compute may allow credentialed clinical data"
+            )
 
     @property
     def total_vram_gb(self) -> int:
@@ -289,12 +293,12 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         cpus=16,
         mem_gb=128,
         cuda_arch="sm_90",
-        allows_credentialed_data=True,
+        allows_credentialed_data=False,
         default_container_image=None,
         min_torch_version=(2, 6),
         notes=(
-            "Single H100 80GB on shared NVIDIA Brev host (grant ends Dec 31; "
-            "prefer free MIT ORCD for MIT-email contributors)."
+            "Single H100 80GB external host for open-access/synthetic runs only "
+            "(blocked for CREDENTIALED MIMIC-IV / full eICU; use MIT ORCD)."
         ),
     ),
     "brev-h100-3": HardwareProfile(
@@ -307,12 +311,12 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         cpus=32,
         mem_gb=256,
         cuda_arch="sm_90",
-        allows_credentialed_data=True,
+        allows_credentialed_data=False,
         default_container_image=None,
         min_torch_version=(2, 6),
         notes=(
-            "3x H100 80GB on shared NVIDIA Brev host (grant ends Dec 31; "
-            "prefer free MIT ORCD for MIT-email contributors)."
+            "3x H100 80GB external host for open-access/synthetic runs only "
+            "(blocked for CREDENTIALED MIMIC-IV / full eICU; use MIT ORCD)."
         ),
     ),
     "modal-overflow": HardwareProfile(
@@ -340,8 +344,11 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         cpus=8,
         mem_gb=32,
         cuda_arch="mps",
-        allows_credentialed_data=True,
-        notes="Local Apple Silicon Mac / CPU smoke tests, probes, and PHI export verification.",
+        allows_credentialed_data=False,
+        notes=(
+            "Local Apple Silicon / CPU workstation for synthetic/open-access smoke tests "
+            "and PHI export verification (blocked for CREDENTIALED MIMIC-IV / full eICU)."
+        ),
     ),
 }
 

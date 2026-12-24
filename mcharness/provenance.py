@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -30,6 +31,15 @@ FORBIDDEN_PHI_KEYS: frozenset[str] = frozenset(
         "patientunitstayid",
         "patienthealthsystemstayid",
         "uniquepid",
+        "hospitalid",
+        "wardid",
+        "note_id",
+        "study_id",
+        "dicom_id",
+        "patient_id",
+        "raw_note",
+        "raw_text",
+        "clinical_note",
         "mrn",
         "ssn",
         "dob",
@@ -38,14 +48,24 @@ FORBIDDEN_PHI_KEYS: frozenset[str] = frozenset(
 )
 
 MIMIC_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("mimic_cxr_case_id", re.compile(r"mimic-cxr-text-\d{8}-\d{8}")),
-    ("mimic_dir_id", re.compile(r"\bp1\d{7}\b|\bs5\d{7}\b")),
+    ("mimic_cxr_case_id", re.compile(r"(?i)mimic-cxr-text-\d{8}-\d{8}")),
+    ("mimic_dir_id", re.compile(r"(?i)\bp1\d{7}\b|\bs5\d{7}\b")),
+    (
+        "inline_clinical_id",
+        re.compile(
+            r"(?i)\b(?:subject_id|hadm_id|stay_id|patientunitstayid|"
+            r"patienthealthsystemstayid|uniquepid|hospitalid|wardid)\s*[:=]\s*[\w-]+"
+        ),
+    ),
 )
 
 CLINICAL_NOTE_HEADERS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?im)^discharge\s+summary\s*:"),
-    re.compile(r"(?im)^chief\s+complaint\s*:"),
-    re.compile(r"(?im)^history\s+of\s+present\s+illness\s*:"),
+    re.compile(r"(?im)^\s*discharge\s+summary\s*:"),
+    re.compile(r"(?im)^\s*chief\s+complaint\s*:"),
+    re.compile(r"(?im)^\s*history\s+of\s+present\s+illness\s*:"),
+    re.compile(r"(?im)^\s*brief\s+hospital\s+course\s*:"),
+    re.compile(r"(?im)^\s*pertinent\s+results\s*:"),
+    re.compile(r"(?im)^\s*service\s*:\s*\w+"),
 )
 
 
@@ -144,9 +164,17 @@ def verify_gate0_no_future(
     rendered_prompt: str = "",
 ) -> Gate0LeakReport:
     """Verify strict ``charttime <= cutoff`` AND ``storetime <= cutoff`` plus zero canary leaks."""
+    if not math.isfinite(cutoff_minutes) or cutoff_minutes < 0:
+        raise ValueError(f"cutoff_minutes must be finite and non-negative: {cutoff_minutes!r}")
+
     time_leaks: list[str] = []
     for ev in visible_events:
-        if ev.charttime_min > cutoff_minutes or ev.storetime_min > cutoff_minutes:
+        if (
+            not math.isfinite(ev.charttime_min)
+            or not math.isfinite(ev.storetime_min)
+            or ev.charttime_min > cutoff_minutes
+            or ev.storetime_min > cutoff_minutes
+        ):
             time_leaks.append(ev.event_id)
 
     canary_leaks: list[str] = []
@@ -156,7 +184,7 @@ def verify_gate0_no_future(
             canary_leaks.append(canary)
 
     return Gate0LeakReport(
-        passed=(not time_leaks and not canary_leaks),
+        passed=(bool(visible_events) and not time_leaks and not canary_leaks),
         cutoff_minutes=cutoff_minutes,
         checked_events=len(visible_events),
         future_time_leaks=tuple(time_leaks),
@@ -169,13 +197,16 @@ def make_call_cache_key(
     model: str,
     prompt: str,
     decoding: Mapping[str, Any] | None = None,
+    image_sha256: str | None = None,
 ) -> str:
     """Content-addressed SHA-256 cache key matching judgemaxxing's gateway contract."""
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "prompt": prompt,
         "decoding": {str(k): decoding[k] for k in sorted(decoding)} if decoding else {},
     }
+    if image_sha256 is not None:
+        payload["image_sha256"] = image_sha256
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
@@ -244,10 +275,8 @@ def export_prime_rl_rollouts(
     output_path: str | Path,
 ) -> Path:
     """Export host-side traces into prime-rl-compatible token/logprob JSONL (Arm D Step 2)."""
-    target = Path(output_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
-    for trace in traces:
+    for idx, trace in enumerate(traces):
         if not trace.allowed:
             continue
         row = {
@@ -259,6 +288,14 @@ def export_prime_rl_rollouts(
             "routed_experts": [list(r) for r in trace.routed_experts],
             "reward": float(rewards.get(trace.session_id, 0.0)),
         }
+        findings = scan_for_phi_and_ids(row, prefix=f"$[{idx}]")
+        if findings:
+            summary = "; ".join(f"{f.locus}: {f.detail}" for f in findings[:5])
+            raise ValueError(
+                f"Refused to export prime-rl rollout with PHI/ID violations: {summary}"
+            )
         lines.append(json.dumps(row, sort_keys=True))
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     return target

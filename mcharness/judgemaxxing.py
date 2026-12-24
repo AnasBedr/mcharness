@@ -8,6 +8,7 @@ Critical Data hardware target (primary + preemptable/off-SLURM fallbacks).
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -246,7 +247,7 @@ def get_arm_spec(arm_id: str) -> JudgemaxxingArmSpec:
 def dataset_tier_for_source(source: str) -> DatasetTier:
     """Map a judgemaxxing ``--source`` value to its strict DUA ``DatasetTier``."""
     norm = source.strip().lower()
-    if norm in {"synthetic", "synthetic_eicu", "mock"}:
+    if norm in {"synthetic", "synthetic_eicu", "synthetic_mimic", "mock"}:
         return DatasetTier.SYNTHETIC
     if norm in {"eicu", "eicu_demo", "eicu-demo"}:
         return DatasetTier.OPEN_ACCESS
@@ -330,8 +331,16 @@ def build_arm_profile(
     mounts.append(MountSpec(host_path=work_dir, sandbox_path="/work", read_only=False))
 
     effective_image: str | None = None
-    if effective_backend in {SandboxBackend.APPTAINER, SandboxBackend.DOCKER}:
+    if effective_backend is SandboxBackend.APPTAINER:
         effective_image = container_image or hw.default_container_image or DEFAULT_ORCD_VLLM_SIF
+    elif effective_backend is SandboxBackend.DOCKER:
+        default_img = hw.default_container_image
+        if container_image is not None:
+            effective_image = container_image
+        elif default_img and not default_img.endswith(".sif"):
+            effective_image = default_img
+        else:
+            effective_image = "ghcr.io/criticaldata/judgemaxxing:latest"
 
     use_gpu = (
         spec.requires_gpu
@@ -441,7 +450,7 @@ def render_orcd_sbatch(
     eff_time = time_limit or spec.default_time_limit
     validate_orcd_partition_limits(eff_partition, gres=eff_gres, time_limit=eff_time)
     nv_flag = " --nv" if eff_gres else ""
-    inner_cmd = " ".join(build_arm_command(arm_id, source=source, extra_args=extra_args))
+    inner_cmd = shlex.join(build_arm_command(arm_id, source=source, extra_args=extra_args))
 
     sbatch_lines = [
         "#!/usr/bin/env bash",
@@ -468,17 +477,27 @@ def render_orcd_sbatch(
                 f"# Hardware: {hw.profile_id} "
                 f"({hw.gpu_count}x {hw.gpu_sku}, {hw.total_vram_gb} GB VRAM)"
             ),
-            f"# Dataset tier: {tier.value} | Runbook: {spec.doc_url}",
+            f"# Dataset tier: {tier.value} (local open-weight models only on credentialed cohorts)",
+            f"# Runbook: {spec.doc_url}",
+            "# Canonical MIT ORCD onboarding guide: "
+            "https://github.com/criticaldata/mit/blob/main/docs/onboarding/orcd-mit-access-computing/cheat-sheet-computing-mit-resources.md",
             "module load apptainer 2>/dev/null || true",
-            "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY",
+            "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY CC CXX",
             f'SHARED_POOL="{shared_pool}"',
-            f'VLLM_SIF="{effective_sif}"',
+            f'VLLM_SIF="${{VLLM_SIF:-{effective_sif}}}"',
+            'REPO_DIR="${REPO_DIR:-${PWD}}"',
             'WORK_DIR="${WORK_DIR:-${PWD}/work}"',
-            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out"',
+            'export PROMETHEUS_MULTIPROC_DIR="/tmp/vllm_prom_${SLURM_JOB_ID:-$$}"',
+            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${PROMETHEUS_MULTIPROC_DIR}"',
             "",
             f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
             '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
+            '  --bind "${REPO_DIR}:/repo:ro" \\',
             '  --bind "${WORK_DIR}:/work:rw" \\',
+            '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
+            '  --env PYTHONPATH=/repo \\',
+            '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
+            '  --pwd /repo \\',
             '  "${VLLM_SIF}" \\',
             f"  {inner_cmd}",
             "",
@@ -491,7 +510,7 @@ def run_arm_isolated(
     arm_id: str,
     *,
     source: str = "synthetic",
-    backend: SandboxBackend = SandboxBackend.SUBPROCESS,
+    backend: SandboxBackend | None = None,
     hardware: str | None = None,
     command_override: Sequence[str] | None = None,
     extra_args: Sequence[str] = (),
@@ -499,7 +518,25 @@ def run_arm_isolated(
     timeout: int = 60,
 ) -> SandboxExecResult:
     """Execute a judgemaxxing arm (or smoke override) inside ``SandboxRunner``."""
-    profile = build_arm_profile(arm_id, source=source, backend=backend, hardware=hardware)
+    tier = dataset_tier_for_source(source)
+    if backend is None:
+        effective_backend = (
+            SandboxBackend.SUBPROCESS if tier is DatasetTier.SYNTHETIC else None
+        )
+    else:
+        effective_backend = backend
+    if (
+        tier is DatasetTier.CREDENTIALED
+        and effective_backend is SandboxBackend.SUBPROCESS
+        and command_override is None
+    ):
+        raise PermissionError(
+            "Credentialed clinical datasets (MIMIC-IV / full eICU) forbid unisolated "
+            "SUBPROCESS execution; use Apptainer, Bubblewrap, or Docker with zero egress."
+        )
+    profile = build_arm_profile(
+        arm_id, source=source, backend=effective_backend, hardware=hardware
+    )
     cmd = (
         list(command_override)
         if command_override is not None

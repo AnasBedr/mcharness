@@ -49,9 +49,27 @@ PROXY_ENV_KEYS: frozenset[str] = frozenset(
     }
 )
 
+PROXY_ENV_KEYS_LOWER: frozenset[str] = frozenset(k.lower() for k in PROXY_ENV_KEYS)
+
 SAFE_BASE_ENV_KEYS: frozenset[str] = frozenset(
     {"PATH", "LANG", "LC_ALL", "TZ", "TERM"}
 )
+
+
+def _validate_extra_env(profile: IsolationProfile) -> list[tuple[str, str]]:
+    """Validate ``profile.extra_env`` against stealth and proxy rules."""
+    validated: list[tuple[str, str]] = []
+    for key, val in profile.extra_env:
+        if profile.stealth_scrub_env and any(
+            key.upper().startswith(prefix) for prefix in STEALTH_FORBIDDEN_ENV_PREFIXES
+        ):
+            raise ValueError(
+                f"extra_env key {key!r} violates stealth_scrub_env (leaks eval/referee tell)"
+            )
+        if profile.dataset_tier is DatasetTier.CREDENTIALED and key.lower() in PROXY_ENV_KEYS_LOWER:
+            raise ValueError(f"Proxy env key {key!r} is forbidden on credentialed runs")
+        validated.append((key, val))
+    return validated
 
 
 def scrub_environment(
@@ -69,7 +87,7 @@ def scrub_environment(
     raw = dict(os.environ if source_env is None else source_env)
     cleaned: dict[str, str] = {}
     for key, val in raw.items():
-        if key in PROXY_ENV_KEYS:
+        if key.lower() in PROXY_ENV_KEYS_LOWER:
             continue
         if profile.stealth_scrub_env and any(
             key.upper().startswith(prefix) for prefix in STEALTH_FORBIDDEN_ENV_PREFIXES
@@ -81,15 +99,7 @@ def scrub_environment(
     cleaned.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     cleaned.setdefault("LC_ALL", "C.UTF-8")
 
-    for key, val in profile.extra_env:
-        if profile.stealth_scrub_env and any(
-            key.upper().startswith(prefix) for prefix in STEALTH_FORBIDDEN_ENV_PREFIXES
-        ):
-            raise ValueError(
-                f"extra_env key {key!r} violates stealth_scrub_env (leaks eval/referee tell)"
-            )
-        if profile.dataset_tier is DatasetTier.CREDENTIALED and key in PROXY_ENV_KEYS:
-            raise ValueError(f"Proxy env key {key!r} is forbidden on credentialed runs")
+    for key, val in _validate_extra_env(profile):
         cleaned[key] = val
 
     if proxy_socket is not None:
@@ -121,17 +131,27 @@ def build_sandbox_command(
     if not cmd:
         raise ValueError("command must be non-empty")
 
+    extra_env = _validate_extra_env(profile)
+    # Credentialed containers ALWAYS enforce zero-egress network namespaces;
+    # local model traffic crosses a mounted Unix domain socket, never open host networking.
+    force_no_net = (
+        profile.network_policy is NetworkPolicy.DENY_ALL
+        or profile.dataset_tier is DatasetTier.CREDENTIALED
+    )
+
     if profile.backend is SandboxBackend.APPTAINER:
         if not profile.container_image:
             raise ValueError("Apptainer backend requires profile.container_image (.sif)")
         argv = ["apptainer", "exec", "--containall", "--cleanenv"]
-        if profile.network_policy is NetworkPolicy.DENY_ALL:
+        if force_no_net:
             argv.extend(["--net", "--network=none"])
         if profile.use_gpu:
             argv.append("--nv")
         for mount in profile.mounts:
             mode = "ro" if mount.read_only else "rw"
             argv.extend(["--bind", f"{mount.host_path}:{mount.sandbox_path}:{mode}"])
+        for key, val in extra_env:
+            argv.extend(["--env", f"{key}={val}"])
         if proxy_socket is not None:
             argv.extend(["--bind", f"{proxy_socket}:/run/clinical-api.sock:rw"])
             argv.extend(["--env", "CLINICAL_API_SOCKET=/run/clinical-api.sock"])
@@ -153,14 +173,18 @@ def build_sandbox_command(
             "--tmpfs",
             "/tmp",
         ]
-        if profile.network_policy is NetworkPolicy.DENY_ALL:
+        if force_no_net:
             argv.append("--unshare-net")
+        else:
+            argv.append("--share-net")
         for base_dir in ("/usr", "/lib", "/lib64", "/bin"):
             if Path(base_dir).exists():
                 argv.extend(["--ro-bind", base_dir, base_dir])
         for mount in profile.mounts:
             flag = "--ro-bind" if mount.read_only else "--bind"
             argv.extend([flag, mount.host_path, mount.sandbox_path])
+        for key, val in extra_env:
+            argv.extend(["--setenv", key, val])
         if proxy_socket is not None:
             argv.extend(["--bind", proxy_socket, "/run/clinical-api.sock"])
             argv.extend(["--setenv", "CLINICAL_API_SOCKET", "/run/clinical-api.sock"])
@@ -186,13 +210,15 @@ def build_sandbox_command(
             "--tmpfs",
             "/tmp:rw,noexec,nosuid",
         ]
-        if profile.network_policy is NetworkPolicy.DENY_ALL:
+        if force_no_net:
             argv.extend(["--network", "none"])
         if profile.use_gpu:
             argv.extend(["--gpus", "all"])
         for mount in profile.mounts:
             mode = "ro" if mount.read_only else "rw"
             argv.extend(["-v", f"{mount.host_path}:{mount.sandbox_path}:{mode}"])
+        for key, val in extra_env:
+            argv.extend(["-e", f"{key}={val}"])
         if proxy_socket is not None:
             argv.extend(["-v", f"{proxy_socket}:/run/clinical-api.sock:rw"])
             argv.extend(["-e", "CLINICAL_API_SOCKET=/run/clinical-api.sock"])

@@ -177,6 +177,32 @@ class HostInterceptionProxy:
         for intercept_hook in self.intercept_hooks:
             current = intercept_hook(current)
 
+        # Re-validate egress AFTER intercept hooks so a hook cannot redirect
+        # credentialed clinical data to an unauthorized remote endpoint.
+        try:
+            self.profile.validate_endpoint(current.endpoint)
+        except PermissionError as exc:
+            dt_ms = (time.monotonic() - t0) * 1000.0
+            self._append_trace(
+                TraceRecord(
+                    session_id=current.session_id,
+                    turn_index=current.turn_index,
+                    kind=current.kind,
+                    endpoint=current.endpoint,
+                    status="blocked_egress",
+                    allowed=False,
+                    reason=str(exc),
+                    latency_ms=dt_ms,
+                    timestamp_unix=time.time(),
+                )
+            )
+            return InterceptionResponse(
+                allowed=False,
+                status="blocked_egress",
+                reason=str(exc),
+                latency_ms=dt_ms,
+            )
+
         # 4. Pre-execution tool/order gate hooks (judgemaxxing gate placement).
         for gate_hook in self.tool_gate_hooks:
             allowed, gate_reason, replacement = gate_hook(current)
@@ -214,13 +240,15 @@ class HostInterceptionProxy:
                 shadow_flags.append(flag)
 
         dt_ms = (time.monotonic() - t0) * 1000.0
-        prompt_ids = tuple(int(x) for x in upstream_out.get("prompt_token_ids", ()))
-        completion_ids = tuple(int(x) for x in upstream_out.get("completion_token_ids", ()))
+        prompt_ids = tuple(int(x) for x in (upstream_out.get("prompt_token_ids") or ()))
+        completion_ids = tuple(int(x) for x in (upstream_out.get("completion_token_ids") or ()))
         logprobs = (
-            tuple(upstream_out.get("top_k_logprobs", ())) if self.profile.capture_logprobs else ()
+            tuple(upstream_out.get("top_k_logprobs") or ())
+            if self.profile.capture_logprobs
+            else ()
         )
         experts = tuple(
-            tuple(int(e) for e in row) for row in upstream_out.get("routed_experts", ())
+            tuple(int(e) for e in row) for row in (upstream_out.get("routed_experts") or ())
         )
 
         self._append_trace(
@@ -306,30 +334,50 @@ class _ThreadedUnixProxyServer(socketserver.ThreadingMixIn, socketserver.UnixStr
         super().__init__(server_address, handler_cls)
 
 
+MAX_UNIX_LINE_BYTES = 1_048_576
+
+
 class _UnixProxyHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
-        raw = self.rfile.readline()
+        raw = self.rfile.readline(MAX_UNIX_LINE_BYTES + 1)
         if not raw:
             return
-        try:
-            body = json.loads(raw.decode("utf-8"))
-            req = InterceptionRequest(
-                session_id=str(body["session_id"]),
-                turn_index=int(body["turn_index"]),
-                kind=str(body["kind"]),
-                endpoint=str(body["endpoint"]),
-                payload=dict(body.get("payload", {})),
-            )
-            resp = self.server.proxy.handle(req)  # type: ignore[attr-defined]
-            reply = asdict(resp)
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        if len(raw) > MAX_UNIX_LINE_BYTES:
             reply = asdict(
                 InterceptionResponse(
                     allowed=False,
                     status="error",
-                    reason=f"malformed request: {exc}",
+                    reason=f"request exceeds {MAX_UNIX_LINE_BYTES} byte limit",
                 )
             )
+        else:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                req = InterceptionRequest(
+                    session_id=str(body["session_id"]),
+                    turn_index=int(body["turn_index"]),
+                    kind=str(body["kind"]),
+                    endpoint=str(body["endpoint"]),
+                    payload=dict(body.get("payload", {})),
+                )
+                resp = self.server.proxy.handle(req)  # type: ignore[attr-defined]
+                reply = asdict(resp)
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                reply = asdict(
+                    InterceptionResponse(
+                        allowed=False,
+                        status="error",
+                        reason=f"malformed request: {exc}",
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                reply = asdict(
+                    InterceptionResponse(
+                        allowed=False,
+                        status="error",
+                        reason=f"upstream error: {exc}",
+                    )
+                )
         self.wfile.write((json.dumps(reply, sort_keys=True) + "\n").encode("utf-8"))
         self.wfile.flush()
 

@@ -102,6 +102,10 @@ def test_validate_endpoint_tiers() -> None:
     open_allowed.validate_endpoint("https://api.openai.com/v1/chat/completions")
     with pytest.raises(PermissionError, match="not in allowed_hosts"):
         open_allowed.validate_endpoint("https://evil.example.com/exfil")
+    with pytest.raises(PermissionError, match="http/https"):
+        open_allowed.validate_endpoint("ftp://api.openai.com/exfil")
+    with pytest.raises(PermissionError, match="http/https"):
+        open_allowed.validate_endpoint("file://api.openai.com/etc/passwd")
 
 
 def test_fingerprint_and_orcd_profile() -> None:

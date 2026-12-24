@@ -68,5 +68,5 @@ sbatch work/s1_mimic.sbatch
 
 ```bash
 mcharness check-export work/out/stage1_summary.json
-judgemaxxing check-degeneracy work/out/stage1_summary.json
+judgemaxxing check-degeneracy --results-dir work/out
 ```

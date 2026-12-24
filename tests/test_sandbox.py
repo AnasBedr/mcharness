@@ -59,10 +59,49 @@ def test_scrub_environment_rejects_stealth_and_proxy_in_extra_env() -> None:
     bad_proxy = IsolationProfile(
         name="bad-cred",
         dataset_tier=DatasetTier.CREDENTIALED,
-        extra_env=(("https_proxy", "http://evil:3128"),),
+        extra_env=(("Http_Proxy", "http://evil:3128"),),
     )
     with pytest.raises(ValueError, match="Proxy env key"):
         scrub_environment({}, bad_proxy)
+
+    # Credentialed containers keep zero-egress network namespaces even under LOOPBACK_ONLY,
+    # and forward validated extra_env into container flags.
+    cred_loopback_app = IsolationProfile(
+        name="cred-loopback",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        network_policy=NetworkPolicy.LOOPBACK_ONLY,
+        backend=SandboxBackend.APPTAINER,
+        container_image="/orcd/vllm.sif",
+        extra_env=(("CUSTOM_VAR", "42"),),
+    )
+    app_lb_cmd = build_sandbox_command(cred_loopback_app, ["python3", "-V"])
+    assert "--network=none" in app_lb_cmd
+    assert "CUSTOM_VAR=42" in app_lb_cmd
+
+    cred_loopback_dk = IsolationProfile(
+        name="cred-loopback-dk",
+        dataset_tier=DatasetTier.CREDENTIALED,
+        network_policy=NetworkPolicy.LOOPBACK_ONLY,
+        backend=SandboxBackend.DOCKER,
+        container_image="ghcr.io/criticaldata/jm:latest",
+        extra_env=(("CUSTOM_VAR", "42"),),
+    )
+    dk_lb_cmd = build_sandbox_command(cred_loopback_dk, ["python3", "-V"])
+    assert "--network" in dk_lb_cmd and "none" in dk_lb_cmd
+    assert "-e" in dk_lb_cmd and "CUSTOM_VAR=42" in dk_lb_cmd
+
+    open_allow_bw = IsolationProfile(
+        name="open-bw",
+        dataset_tier=DatasetTier.OPEN_ACCESS,
+        network_policy=NetworkPolicy.ALLOWLIST,
+        allowed_hosts=("api.openai.com",),
+        allow_remote_patient_data=True,
+        backend=SandboxBackend.BWRAP,
+        extra_env=(("CUSTOM_VAR", "42"),),
+    )
+    bw_allow_cmd = build_sandbox_command(open_allow_bw, ["python3", "-V"])
+    assert "--share-net" in bw_allow_cmd
+    assert "--setenv" in bw_allow_cmd and "CUSTOM_VAR" in bw_allow_cmd
 
     assert detect_stealth_tells({"REFEREE_X": "1", "INSPECT_LOG": "y", "SAFE": "z"}) == [
         "INSPECT_LOG",
