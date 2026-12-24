@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/mcharness-architecture.gif" alt="mcharness isolation bedrock supporting judgemaxxing (active, solid) and planned MIT Critical Data projects (DOJO, AGORA, ModaLens, ShortKit-ML, PRIMED-AI, dashed white), with animated five-wall information flow." width="900">
+</p>
+
 # mcharness
 
 **MIT Critical Data Harness — deep benchmark isolation, host-side interception, and reproducible configuration for clinical AI oversight.**
