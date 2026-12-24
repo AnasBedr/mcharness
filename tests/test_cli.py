@@ -26,9 +26,15 @@ def test_cli_help_version_list_and_verify(capsys: pytest.CaptureFixture[str]) ->
     hw_list = json.loads(capsys.readouterr().out)
     assert any(h["profile_id"] == "orcd-b200-1" for h in hw_list)
 
-    assert main(["verify-isolation"]) == 0
+    assert main(["list-backends"]) == 0
     avail = json.loads(capsys.readouterr().out)
     assert avail["subprocess"] is True
+
+    assert main(["verify-isolation", "--backend", "subprocess"]) == 0
+    probe = json.loads(capsys.readouterr().out)
+    assert probe["passed"] is True
+    assert probe["leaked_tells"] == []
+    assert probe["isolation_level"] == "env_scrub_only"
 
 
 def test_cli_plan_arm_and_render_sbatch(
@@ -55,12 +61,63 @@ def test_cli_plan_arm_and_render_sbatch(
     assert "--network=none" in plan["sandbox_argv"]
     assert plan["inner_command"][-2:] == ["--cases-per-window", "300"]
 
-    assert main(["render-sbatch", "stage3-arm-e", "--source", "eicu"]) == 0
+    # Changing extra_args must change plan-arm settings_fingerprint.
+    assert (
+        main(
+            [
+                "plan-arm",
+                "stage1-arm-a",
+                "--source",
+                "mimic_iv",
+                "--backend",
+                "apptainer",
+                "--",
+                "--cases-per-window",
+                "64",
+            ]
+        )
+        == 0
+    )
+    plan2 = json.loads(capsys.readouterr().out)
+    assert plan2["settings_fingerprint"] != plan["settings_fingerprint"]
+
+    assert (
+        main(
+            [
+                "render-sbatch",
+                "stage3-arm-e",
+                "--source",
+                "eicu",
+                "--model",
+                "Qwen/Qwen2.5-32B-Instruct-AWQ",
+                "--base-url",
+                "http://127.0.0.1:18000/v1",
+            ]
+        )
+        == 0
+    )
     sbatch_stdout = capsys.readouterr().out
     assert "#SBATCH --job-name=mcharness-stage3-arm-e" in sbatch_stdout
+    assert "--model Qwen/Qwen2.5-32B-Instruct-AWQ" in sbatch_stdout
 
     out_file = tmp_path / "arm_d.sbatch"
-    assert main(["render-sbatch", "stage3-arm-d", "--source", "eicu", "--out", str(out_file)]) == 0
+    assert (
+        main(
+            [
+                "render-sbatch",
+                "stage3-arm-d",
+                "--source",
+                "eicu",
+                "--model",
+                "meta-llama/Llama-3.2-11B-Vision-Instruct",
+                "--base-url",
+                "http://127.0.0.1:18000/v1",
+                "--out",
+                str(out_file),
+            ]
+        )
+        == 0
+    )
     assert out_file.is_file()
     assert "Wrote" in capsys.readouterr().out
 
@@ -87,9 +144,29 @@ def test_cli_check_export_and_run_arm(
             "import sys; print('hi'); print('warn', file=sys.stderr)",
         ],
     )
+    meta_file = tmp_path / "run_meta.json"
     rc = main(
-        ["run-arm", "stage1-leak-test", "--source", "synthetic", "--backend", "subprocess"]
+        [
+            "run-arm",
+            "stage1-leak-test",
+            "--source",
+            "synthetic",
+            "--backend",
+            "subprocess",
+            "--meta-out",
+            str(meta_file),
+        ]
     )
     assert rc == 0
     captured = capsys.readouterr()
     assert "hi" in captured.out and "warn" in captured.err
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert meta["arm_id"] == "stage1-leak-test"
+    assert meta["returncode"] == 0
+    assert meta["tested_judgemaxxing_sha"]
+
+    # verify-isolation returns exit code 1 when probe fails (missing backend binary).
+    monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: False)
+    assert main(["verify-isolation", "--backend", "apptainer"]) == 1
+    failed_probe = json.loads(capsys.readouterr().out)
+    assert failed_probe["passed"] is False

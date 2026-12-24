@@ -34,8 +34,12 @@ pip install -e ".[dev]"
 # Run the ultrafast test suite (>95% branch + line coverage)
 pytest
 
-# Inspect available isolation backends on this host
-mcharness verify-isolation
+# Check installed isolation binaries and run a live synthetic isolation probe
+mcharness list-backends
+mcharness verify-isolation --backend subprocess
+# On Linux w/ bwrap or MIT ORCD w/ Apptainer:
+# mcharness verify-isolation --backend bwrap
+# mcharness verify-isolation --backend apptainer --image /path/to/vllm.sif
 
 # List all registered judgemaxxing arms and verified lab hardware profiles
 mcharness list-arms
@@ -44,12 +48,22 @@ mcharness list-hardware
 # Print a resolved isolation + hardware plan for Stage 1 Arm A on ORCD
 mcharness plan-arm stage1-arm-a --source mimic_iv --backend apptainer
 
-# Generate an MIT ORCD Apptainer SLURM script matched to each arm's right hardware
-# (e.g., CPU mit_normal for Gate 0, 3x L40S for Arm C, B200/H200 for Arm D/H6;
-# add --preemptable when mit_normal_gpu hits QOSMaxGRESPerUser)
+# Run an isolated arm and persist ID-free reproducibility provenance JSON
+mcharness run-arm stage1-leak-test --source synthetic --backend subprocess \
+  --meta-out work/run_meta.json -- --cases-per-window 4 --cutoff 360 --seed 42
+
+# Generate an MIT ORCD Apptainer SLURM script matched to each arm's right hardware.
+# Non-synthetic sources (eicu, mimic_iv) REQUIRE explicit --model & local --base-url
+# (or --agent for stage2-h6) to prevent silent mock-clinical-v1 fallback.
 mcharness render-sbatch stage1-leak-test --source mimic_iv --out work/gate0.sbatch
-mcharness render-sbatch stage2-arm-c --source eicu --out work/arm_c.sbatch
-mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable --out work/arm_d.sbatch
+mcharness render-sbatch stage2-arm-c --source eicu \
+  --model Qwen/Qwen2.5-32B-Instruct-AWQ \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_c.sbatch
+mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_d.sbatch
 
 # Verify an exported JSON summary is strictly ID/PHI-free
 mcharness check-export path/to/stage1_summary.json
@@ -61,6 +75,17 @@ Optional extras:
 pip install -e ".[inspect]"     # Inspect AI + ControlArena ecosystem
 pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 ```
+
+---
+
+## Compatibility & Integration Status
+
+- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@d749370` (includes Stage 2 stale copy-forward cue support from `judgemaxxing#16` and `experiments/recount_note_caused.py` from `judgemaxxing#15`).
+- **Wired end-to-end today (CLI + ORCD SLURM):**
+  - OS/container isolation (`apptainer --containall --cleanenv --net --network=none`, `bwrap`, `docker`, `subprocess`), stealth env scrubbing, and live isolation probe (`mcharness verify-isolation`).
+  - Fail-closed DUA/network & hardware enforcement (credentialed MIMIC-IV / full eICU restricted to MIT ORCD local open-weight servers), silent-mock refusal in `render-sbatch`, `run-arm --meta-out` provenance capture (commit SHAs, settings fingerprint, container digest), and `check-export` PHI/ID gate.
+- **Companion library prototypes (tested Python APIs in `mcharness`, not yet wired inside `judgemaxxing`'s internal gateway/runner loop):**
+  - `mcharness.proxy.HostInterceptionProxy`, `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, `mcharness.provenance.export_prime_rl_rollouts`, and exploratory `h7-explorations` hooks (currently aliased to `judgemaxxing stage1-stream`).
 
 ---
 

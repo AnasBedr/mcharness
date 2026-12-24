@@ -10,6 +10,7 @@ import pytest
 from mcharness.config import DatasetTier, NetworkPolicy, SandboxBackend
 from mcharness.judgemaxxing import (
     JUDGEMAXXING_ARMS,
+    TESTED_JUDGEMAXXING_SHA,
     build_arm_command,
     build_arm_profile,
     build_control_arena_setting,
@@ -17,6 +18,7 @@ from mcharness.judgemaxxing import (
     get_arm_spec,
     render_orcd_sbatch,
     run_arm_isolated,
+    run_arm_with_metadata,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +46,7 @@ def test_all_registered_arms_have_existing_runbooks() -> None:
         assert gif_file.is_file() and gif_file.stat().st_size > 1000, f"Missing GIF: {gif_file}"
         assert f"../../assets/arms/{gif_name}" in doc_file.read_text(encoding="utf-8")
         assert spec.doc_url.endswith(spec.doc_path)
+        assert spec.doc_url_for("abc1234").endswith(f"/blob/abc1234/{spec.doc_path}")
         assert spec.to_dict()["arm_id"] == arm_id
 
     with pytest.raises(KeyError, match="Unknown judgemaxxing arm"):
@@ -120,13 +123,91 @@ def test_build_arm_profile_enforces_h6_and_mimic_rules() -> None:
     assert setting.setting_name == "clinical_continual_referees/stage3-arm-e"
 
 
-def test_render_orcd_sbatch_and_run_arm_isolated() -> None:
-    script = render_orcd_sbatch("stage1-arm-a", source="mimic_iv", gres="gpu:h100:1")
+def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
+    # Refuses silent mock-clinical-v1 fallback on non-synthetic clinical sources.
+    with pytest.raises(ValueError, match="silent mock-clinical-v1 fallback"):
+        render_orcd_sbatch("stage1-arm-a", source="mimic_iv")
+    with pytest.raises(ValueError, match="silent mock-clinical-v1 fallback"):
+        render_orcd_sbatch(
+            "stage1-arm-a",
+            source="eicu",
+            model="mock-clinical-v1",
+            base_url="http://127.0.0.1:18000/v1",
+        )
+    # Remote endpoints are blocked on zero-egress ORCD sbatch scripts.
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        render_orcd_sbatch(
+            "stage1-arm-a",
+            source="mimic_iv",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="https://api.openai.com/v1",
+        )
+
+    # stage1-leak-test structural mode needs no model, but --live-agent does.
+    leak_struct = render_orcd_sbatch("stage1-leak-test", source="mimic_iv")
+    assert "judgemaxxing leak-test --source mimic_iv" in leak_struct
+    with pytest.raises(ValueError, match="silent mock-clinical-v1 fallback"):
+        render_orcd_sbatch(
+            "stage1-leak-test", source="mimic_iv", extra_args=["--live-agent"]
+        )
+
+    # stage2-h6 requires --agent after '--' on non-synthetic data and rejects --model/--base-url.
+    with pytest.raises(ValueError, match="--agent"):
+        render_orcd_sbatch(
+            "stage2-h6",
+            source="mimic_iv",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="http://127.0.0.1:18000/v1",
+        )
+    with pytest.raises(ValueError, match="silent mock fallback"):
+        render_orcd_sbatch("stage2-h6", source="mimic_iv")
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        render_orcd_sbatch(
+            "stage2-h6",
+            source="mimic_iv",
+            extra_args=["--agent", "frontier:gpt-4o@https://api.openai.com/v1"],
+        )
+    h6_local = render_orcd_sbatch(
+        "stage2-h6",
+        source="mimic_iv",
+        extra_args=[
+            "--agent=open:Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18000/v1",
+            "--agent",
+            "open:local-no-url",
+        ],
+    )
+    assert "--agent=open:Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18000/v1" in h6_local
+
+    # Synthetic sbatch rendering works without model/base-url.
+    syn_script = render_orcd_sbatch("stage1-arm-a", source="synthetic")
+    assert "--source synthetic" in syn_script
+
+    # Explicit --model + --base-url (either as kwargs or in extra_args) succeeds.
+    script = render_orcd_sbatch(
+        "stage1-arm-a",
+        source="mimic_iv",
+        gres="gpu:h100:1",
+        model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        base_url="http://127.0.0.1:18000/v1",
+    )
     assert "#SBATCH --gres=gpu:h100:1" in script
     assert "apptainer exec --containall --cleanenv --net --network=none --nv" in script
     assert "judgemaxxing stage1-stream --source mimic_iv" in script
+    assert "--model Qwen/Qwen2.5-32B-Instruct-AWQ" in script
+    assert "--base-url http://127.0.0.1:18000/v1" in script
+    assert f"# Tested judgemaxxing SHA: {TESTED_JUDGEMAXXING_SHA}" in script
     assert "PROMETHEUS_MULTIPROC_DIR" in script
     assert "cheat-sheet-computing-mit-resources.md" in script
+
+    script_via_extra = render_orcd_sbatch(
+        "stage1-arm-a",
+        source="eicu",
+        extra_args=[
+            "--model=Qwen/Qwen2.5-32B-Instruct-AWQ",
+            "--base-url=http://127.0.0.1:18000/v1",
+        ],
+    )
+    assert "--model=Qwen/Qwen2.5-32B-Instruct-AWQ" in script_via_extra
 
     # Credentialed datasets forbid unisolated SUBPROCESS execution.
     with pytest.raises(PermissionError, match="SUBPROCESS"):
@@ -136,10 +217,25 @@ def test_render_orcd_sbatch_and_run_arm_isolated() -> None:
             backend=SandboxBackend.SUBPROCESS,
         )
 
-    res = run_arm_isolated(
+    meta_path = tmp_path / "meta.json"
+    res, meta = run_arm_with_metadata(
         "stage1-leak-test",
         source="synthetic",
         backend=SandboxBackend.SUBPROCESS,
         command_override=[sys.executable, "-c", "print('isolated-ok')"],
+        workdir=str(REPO_ROOT),
+        meta_out=str(meta_path),
     )
     assert res.ok is True and res.stdout.strip() == "isolated-ok"
+    assert meta.arm_id == "stage1-leak-test"
+    assert meta.tested_judgemaxxing_sha == TESTED_JUDGEMAXXING_SHA
+    assert meta.mcharness_sha != "unknown"
+    assert meta_path.is_file()
+
+    # Convenience wrapper run_arm_isolated delegates cleanly.
+    res2 = run_arm_isolated(
+        "stage1-leak-test",
+        source="synthetic",
+        command_override=[sys.executable, "-c", "print('wrapper-ok')"],
+    )
+    assert res2.ok is True and res2.stdout.strip() == "wrapper-ok"

@@ -39,7 +39,14 @@ mcharness run-arm track2b-swarms --source synthetic --backend subprocess --workd
   - For sweeps across multiple swarm policies or models, split into independent [Slurm Job Arrays](https://orcd-docs.mit.edu/running-jobs/job-arrays/).
 
 ```bash
-mcharness render-sbatch track2b-swarms --source eicu --out work/track2b_eicu.sbatch
+mcharness render-sbatch track2b-swarms --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/track2b_eicu.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+  --panel Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1 \
+  --panel google/medgemma-4b-it@http://127.0.0.1:18002/v1 \
+  --out /work/out
 
 sbatch work/track2b_eicu.sbatch
 ```

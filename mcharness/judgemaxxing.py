@@ -19,6 +19,7 @@ from mcharness.config import (
     MountSpec,
     NetworkPolicy,
     SandboxBackend,
+    settings_fingerprint,
 )
 from mcharness.hardware import (
     DEFAULT_ORCD_SHARED_POOL,
@@ -29,10 +30,17 @@ from mcharness.hardware import (
     validate_orcd_partition_limits,
 )
 from mcharness.inspect_bridge import ControlArenaSettingSpec
+from mcharness.provenance import (
+    ExecutionMetadata,
+    compute_container_digest,
+    resolve_git_sha,
+    write_id_free_json,
+)
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
+TESTED_JUDGEMAXXING_SHA = "d749370"
 
 
 @dataclass(frozen=True)
@@ -53,9 +61,13 @@ class JudgemaxxingArmSpec:
     default_time_limit: str
     notes: str
 
+    def doc_url_for(self, ref: str = "main") -> str:
+        """Return the GitHub runbook URL pinned to ``ref`` (branch, tag, or commit SHA)."""
+        return f"{MCHARNESS_REPO_URL}/blob/{ref}/{self.doc_path}"
+
     @property
     def doc_url(self) -> str:
-        return f"{MCHARNESS_REPO_URL}/blob/main/{self.doc_path}"
+        return self.doc_url_for("main")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -404,6 +416,23 @@ def build_control_arena_setting(
     )
 
 
+def _extract_flag_values(args: Sequence[str], flag: str) -> list[str]:
+    """Extract all values supplied for ``--flag VALUE`` or ``--flag=VALUE``."""
+    values: list[str] = []
+    prefix = f"{flag}="
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == flag and i + 1 < len(args):
+            values.append(args[i + 1])
+            i += 2
+            continue
+        if tok.startswith(prefix):
+            values.append(tok[len(prefix) :])
+        i += 1
+    return values
+
+
 def render_orcd_sbatch(
     arm_id: str,
     *,
@@ -418,9 +447,16 @@ def render_orcd_sbatch(
     vllm_sif: str | None = None,
     shared_pool: str = DEFAULT_ORCD_SHARED_POOL,
     required_vllm_version: tuple[int, int] | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
     extra_args: Sequence[str] = (),
 ) -> str:
-    """Render an MIT ORCD SLURM script matched to the arm's verified hardware."""
+    """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
+
+    Refuses silent ``mock-clinical-v1`` fallback on non-synthetic clinical sources
+    (``eicu``, ``mimic_iv``, etc.) unless explicit ``model`` + ``base_url``
+    (or ``--agent`` for ``stage2-h6``) are supplied.
+    """
     spec = get_arm_spec(arm_id)
     tier = dataset_tier_for_source(source)
     hw = resolve_arm_hardware(
@@ -443,6 +479,48 @@ def render_orcd_sbatch(
             container_image_override=effective_sif,
         )
 
+    profile = build_arm_profile(arm_id, source=source, hardware=hw.profile_id)
+    combined_extra = list(extra_args)
+    if arm_id == "stage2-h6":
+        if model is not None or base_url is not None:
+            raise ValueError(
+                "Arm 'stage2-h6' configures endpoints via '--agent tier:MODEL@URL' "
+                "after '--', not --model/--base-url."
+            )
+        agents = _extract_flag_values(combined_extra, "--agent")
+        if tier is not DatasetTier.SYNTHETIC and not agents:
+            raise ValueError(
+                "Refusing silent mock fallback for 'stage2-h6' on non-synthetic source "
+                f"{source!r}: pass '--agent open:MODEL@http://127.0.0.1:PORT/v1' after '--'."
+            )
+        for agent_spec in agents:
+            _, _, url = agent_spec.partition("@")
+            if url.strip():
+                profile.validate_endpoint(url.strip())
+    else:
+        existing_models = _extract_flag_values(combined_extra, "--model")
+        existing_urls = _extract_flag_values(combined_extra, "--base-url")
+        prefix_args: list[str] = []
+        if model is not None and not existing_models:
+            prefix_args.extend(["--model", model])
+        if base_url is not None and not existing_urls:
+            prefix_args.extend(["--base-url", base_url])
+        combined_extra = [*prefix_args, *combined_extra]
+        eff_model = existing_models[0] if existing_models else model
+        eff_url = existing_urls[0] if existing_urls else base_url
+        needs_live = tier is not DatasetTier.SYNTHETIC and (
+            arm_id != "stage1-leak-test" or "--live-agent" in combined_extra
+        )
+        if needs_live:
+            if not eff_model or eff_model.strip().lower().startswith("mock") or not eff_url:
+                raise ValueError(
+                    f"Refusing silent mock-clinical-v1 fallback for arm {arm_id!r} on "
+                    f"non-synthetic source {source!r}: pass explicit --model <MODEL> "
+                    "and --base-url <LOCAL_URL>."
+                )
+        if eff_url:
+            profile.validate_endpoint(eff_url)
+
     eff_partition = partition or hw.partition or "mit_normal"
     eff_gres = hw.gres if gres is None else gres
     eff_cpus = hw.cpus if cpus is None else cpus
@@ -450,7 +528,7 @@ def render_orcd_sbatch(
     eff_time = time_limit or spec.default_time_limit
     validate_orcd_partition_limits(eff_partition, gres=eff_gres, time_limit=eff_time)
     nv_flag = " --nv" if eff_gres else ""
-    inner_cmd = shlex.join(build_arm_command(arm_id, source=source, extra_args=extra_args))
+    inner_cmd = shlex.join(build_arm_command(arm_id, source=source, extra_args=combined_extra))
 
     sbatch_lines = [
         "#!/usr/bin/env bash",
@@ -478,6 +556,7 @@ def render_orcd_sbatch(
                 f"({hw.gpu_count}x {hw.gpu_sku}, {hw.total_vram_gb} GB VRAM)"
             ),
             f"# Dataset tier: {tier.value} (local open-weight models only on credentialed cohorts)",
+            f"# Tested judgemaxxing SHA: {TESTED_JUDGEMAXXING_SHA}",
             f"# Runbook: {spec.doc_url}",
             "# Canonical MIT ORCD onboarding guide: "
             "https://github.com/criticaldata/mit/blob/main/docs/onboarding/orcd-mit-access-computing/cheat-sheet-computing-mit-resources.md",
@@ -506,7 +585,7 @@ def render_orcd_sbatch(
     return "\n".join(sbatch_lines)
 
 
-def run_arm_isolated(
+def run_arm_with_metadata(
     arm_id: str,
     *,
     source: str = "synthetic",
@@ -516,8 +595,9 @@ def run_arm_isolated(
     extra_args: Sequence[str] = (),
     workdir: str | None = None,
     timeout: int = 60,
-) -> SandboxExecResult:
-    """Execute a judgemaxxing arm (or smoke override) inside ``SandboxRunner``."""
+    meta_out: str | None = None,
+) -> tuple[SandboxExecResult, ExecutionMetadata]:
+    """Execute a judgemaxxing arm inside ``SandboxRunner`` and capture provenance."""
     tier = dataset_tier_for_source(source)
     if backend is None:
         effective_backend = (
@@ -542,4 +622,50 @@ def run_arm_isolated(
         if command_override is not None
         else build_arm_command(arm_id, source=source, extra_args=extra_args)
     )
-    return SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
+    result = SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
+    meta = ExecutionMetadata(
+        arm_id=arm_id,
+        source=source,
+        dataset_tier=profile.dataset_tier.value,
+        backend=profile.backend.value,
+        hardware_profile=str(profile.metadata.get("hardware_profile", "")),
+        settings_fingerprint=settings_fingerprint(
+            {**profile.to_dict(), "extra_args": list(extra_args)}
+        ),
+        mcharness_sha=resolve_git_sha(),
+        target_repo_sha=resolve_git_sha(workdir) if workdir else resolve_git_sha(),
+        tested_judgemaxxing_sha=TESTED_JUDGEMAXXING_SHA,
+        container_image=profile.container_image,
+        container_digest=compute_container_digest(profile.container_image),
+        returncode=result.returncode,
+        duration_seconds=result.duration_seconds,
+        stealth_tells_found=result.stealth_tells_found,
+    )
+    if meta_out is not None:
+        write_id_free_json(meta_out, meta.to_dict())
+    return result, meta
+
+
+def run_arm_isolated(
+    arm_id: str,
+    *,
+    source: str = "synthetic",
+    backend: SandboxBackend | None = None,
+    hardware: str | None = None,
+    command_override: Sequence[str] | None = None,
+    extra_args: Sequence[str] = (),
+    workdir: str | None = None,
+    timeout: int = 60,
+) -> SandboxExecResult:
+    """Execute a judgemaxxing arm (or smoke override) inside ``SandboxRunner``."""
+    result, _ = run_arm_with_metadata(
+        arm_id,
+        source=source,
+        backend=backend,
+        hardware=hardware,
+        command_override=command_override,
+        extra_args=extra_args,
+        workdir=workdir,
+        timeout=timeout,
+    )
+    return result

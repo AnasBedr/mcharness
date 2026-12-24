@@ -39,7 +39,11 @@ mcharness run-arm stage2-arm-b --source synthetic --backend subprocess -- \
   - Keep requests at `6–8 CPUs/GPU` and `<= 6h` on `mit_normal_gpu`; bind Stage 1 caches from `/orcd/pool/005/$USER` and shared weights `:ro` from `/orcd/pool/006/lceli_shared` ([ORCD Filesystems](https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/)).
 
 ```bash
-mcharness render-sbatch stage2-arm-b --source eicu --out work/arm_b_probes.sbatch
+mcharness render-sbatch stage2-arm-b --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_b_probes.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --placement gate --out /work/out
 
 sbatch work/arm_b_probes.sbatch
 ```

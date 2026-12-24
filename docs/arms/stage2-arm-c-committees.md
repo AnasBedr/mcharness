@@ -13,7 +13,7 @@
 
 ## 1. Isolation Guarantees Applied by `mcharness`
 
-- **Independent Family Channels:** Each referee family runs behind `mcharness.proxy.HostInterceptionProxy` on distinct local vLLM ports (never sharing conversation state across families, preventing peer contagion and preserving cross-family disagreement).
+- **Independent Family Channels (companion proxy API):** Each referee family runs on distinct local vLLM ports (and can optionally sit behind `mcharness.proxy.HostInterceptionProxy`), never sharing conversation state across families so cross-family disagreement remains intact as a drift signal. Also compatible with Stage 2's natural stale copy-forward cue lane (`continual_referees/stale_copy_forward.py`, merged in `judgemaxxing#16`).
 - **Zero-Egress MIMIC-IV Compliance:** All local model families (e.g., `MedGemma`, `Llama-3.2`, `Qwen3/4`, or `INTELLECT-4` on 2–4× B200s with an updated `vLLM >= 0.37.0` `.sif`) run inside `--net --network=none` on ORCD compute.
 - **Power Sizing Reminder:** Target `--cases-per-window 240` on eICU Demo / MIMIC-IV so every window clears the `>= 58` adopted-positives power gate.
 
@@ -39,7 +39,14 @@ mcharness run-arm stage2-arm-c --source synthetic --backend subprocess --workdir
   - Keep CPU requests at `4 CPUs/GPU` (12 CPUs for 3× L40S) to match Slurm's per-GPU core reservation ([ORCD Best Practices](https://orcd-docs.mit.edu/running-jobs/best-practices/)).
 
 ```bash
-mcharness render-sbatch stage2-arm-c --source eicu --out work/arm_c_committees.sbatch
+mcharness render-sbatch stage2-arm-c --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/arm_c_committees.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+  --member Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1 \
+  --member google/medgemma-4b-it@http://127.0.0.1:18002/v1 \
+  --out /work/out
 
 sbatch work/arm_c_committees.sbatch
 ```

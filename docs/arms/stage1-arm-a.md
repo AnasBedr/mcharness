@@ -51,16 +51,29 @@ mcharness run-arm stage1-arm-a --source synthetic --backend subprocess -- \
   - Keep Stage 1 SHA-256 call caches in `~/orcd/pool` (`/orcd/pool/005/$USER`, 1 TB) — never `$HOME` (200 GB flash) — so `--requeue` resumes cleanly if preempted ([ORCD Filesystems](https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/)).
 
 ```bash
-# Generate zero-egress ORCD SLURM scripts (:ro /orcd/pool/006/lceli_shared)
-mcharness render-sbatch stage1-leak-test --source mimic_iv --out work/s1_leak.sbatch
-mcharness render-sbatch stage1-arm-a --source mimic_iv --out work/s1_mimic.sbatch
+# Generate zero-egress ORCD SLURM scripts (:ro /orcd/pool/006/lceli_shared).
+# Non-synthetic sources require explicit --model + local --base-url to prevent
+# silent mock-clinical-v1 fallback (structural leak-test runs without a model).
+mcharness render-sbatch stage1-leak-test --source mimic_iv --out work/s1_leak.sbatch -- \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv
+mcharness render-sbatch stage1-arm-a --source mimic_iv \
+  --model Qwen/Qwen2.5-32B-Instruct-AWQ \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/s1_mimic.sbatch -- \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv --out /work/out
 # If mit_normal_gpu hits QOSMaxGRESPerUser, use preemptable H200/A100 fallback:
-mcharness render-sbatch stage1-arm-a --source mimic_iv --preemptable --out work/s1_mimic_pre.sbatch
+mcharness render-sbatch stage1-arm-a --source mimic_iv --preemptable \
+  --model Qwen/Qwen2.5-32B-Instruct-AWQ \
+  --base-url http://127.0.0.1:18000/v1 \
+  --out work/s1_mimic_pre.sbatch -- \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv --out /work/out
 
 # Submit to ORCD
 sbatch work/s1_leak.sbatch
 sbatch work/s1_mimic.sbatch
 ```
+
+*(Note: After Stage 1 runs finish, `experiments/recount_note_caused.py` in `judgemaxxing` recomputes note-caused drift breakdowns on the exported caches without re-querying models.)*
 
 ---
 
