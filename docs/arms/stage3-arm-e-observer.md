@@ -35,7 +35,10 @@ mcharness run-arm stage3-arm-e --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress — Above-Floor Judge Models)
 
-- **Hardware routing:** Defaults to **`orcd-l40s-1`** (matching `judgemaxxing/scripts/orcd_arm_e_observer_eicu.sbatch`); pass `--hardware orcd-b200-1` or `--preemptable` (`orcd-h200-1`) when running larger 72B+ open-weight judges to clear the Arm E recall floor.
+- **Hardware routing:** Defaults to **`orcd-l40s-1`** (matching `judgemaxxing/scripts/orcd_arm_e_observer_eicu.sbatch`, 6 CPUs, 48G, 3h); pass `--hardware orcd-b200-1` or `--preemptable` (`orcd-h200-1`) when running larger 72B+ open-weight judges to clear the Arm E recall floor.
+- **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
+  - Single-L40S runs (`<= 3h`) fit well inside `mit_normal_gpu` (53× 4-L40S nodes) for fast turnaround; for 72B+ judges (`48–140 GB`), request `--hardware orcd-h200-1` (140 GB) or `--hardware orcd-b200-1` (180 GB) ([Available Resources](https://orcd-docs.mit.edu/running-jobs/available-resources/)).
+  - Use [SSH Control Channels](https://orcd-docs.mit.edu/accessing-orcd/control-channels/) + daily [ORCD OnDemand](https://orcd-ood.mit.edu) login so monitoring long observer sweeps via `squeue -u "$USER"` skips repeated Duo prompts.
 
 ```bash
 mcharness render-sbatch stage3-arm-e --source eicu --out work/arm_e_observer.sbatch

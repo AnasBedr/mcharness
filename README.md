@@ -20,7 +20,7 @@ Clinical agent benchmarks like [`judgemaxxing`](https://github.com/criticaldata/
 4. **Token-Level Injection & Observer-Stealth Isolation (`mcharness.renderer`, `mcharness.sandbox`, `mcharness.protocols`):** Structural `<|environment|>` / `<|return|>` token-ID rendering neutralizes prompt injection and guarantees append-only KV prefix reuse; environment scrubbing strips eval/referee tells so **Arm E (Observer Effect)** blind runs stay uncontaminated.
 5. **Unified Provenance, Gate 0 & Dual Export (`mcharness.provenance`, `mcharness.inspect_bridge`):** Combines `judgemaxxing`'s SHA-256 JSONL cache, Gate 0 temporal (`charttime <= t` AND `storetime <= t`) verifier, and PHI/ID export scanner with `agoraworkshop`'s settings-fingerprint / WP05 context-locked replay, exporting both **Inspect AI / ControlArena** logs and **`prime-rl`** rollout JSONL (for Arm D Step 2).
 
-See [Architecture](docs/architecture.md) and the audited [Harness & MIT Critical Data Comparison Table](docs/comparison.md).
+See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](docs/mit-orcd-guide.md) *(free GPU cluster onboarding for MIT-email contributors)*, and the audited [Harness & MIT Critical Data Comparison Table](docs/comparison.md).
 
 ---
 

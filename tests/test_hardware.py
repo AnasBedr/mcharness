@@ -12,9 +12,12 @@ from mcharness.hardware import (
     ORCD_PREEMPTABLE_EXCLUDE,
     HardwareProfile,
     get_hardware_profile,
+    parse_gres_gpu_count,
+    parse_slurm_time_minutes,
     parse_vllm_version_from_image,
     select_hardware_for_arm,
     validate_hardware_for_run,
+    validate_orcd_partition_limits,
 )
 from mcharness.judgemaxxing import JUDGEMAXXING_ARMS, render_orcd_sbatch, resolve_arm_hardware
 
@@ -139,11 +142,20 @@ def test_select_hardware_and_arm_routing() -> None:
     assert "--gres=" not in gate0_sbatch
     assert " --nv " not in gate0_sbatch
 
-    # Arm C defaults to 3x L40S matching judgemaxxing/scripts/orcd_arm_c_committees_eicu.sbatch.
+    # Arm C defaults to 3x L40S on mit_preemptable w/ --requeue (mit_normal_gpu caps 2 GPUs/6h).
     arm_c_sbatch = render_orcd_sbatch("stage2-arm-c", source="eicu")
+    assert "#SBATCH --partition=mit_preemptable" in arm_c_sbatch
     assert "#SBATCH --gres=gpu:l40s:3" in arm_c_sbatch
+    assert "#SBATCH --requeue" in arm_c_sbatch
     assert "#SBATCH --cpus-per-task=12" in arm_c_sbatch
     assert "#SBATCH --mem=96G" in arm_c_sbatch
+
+    # Gate 0 supports 15-min mit_quicktest for instant structural verification.
+    qt_sbatch = render_orcd_sbatch(
+        "stage1-leak-test", source="eicu", hardware="orcd-quicktest", time_limit="00:10:00"
+    )
+    assert "#SBATCH --partition=mit_quicktest" in qt_sbatch
+    assert "--gres=" not in qt_sbatch
 
     # Preemptable fallback picks mit_preemptable + excludes bad nodes from TabularJEPA.
     arm_a_pre = render_orcd_sbatch("stage1-arm-a", source="mimic_iv", prefer_preemptable=True)
@@ -167,4 +179,33 @@ def test_select_hardware_and_arm_routing() -> None:
     with pytest.raises(ValueError, match="No compatible hardware profile"):
         select_hardware_for_arm(
             "orcd-l40s-1", ("orcd-a100-1",), dataset_tier=DatasetTier.OPEN_ACCESS, min_vram_gb=500
+        )
+
+
+def test_orcd_public_partition_limit_guards() -> None:
+    assert parse_slurm_time_minutes("06:00:00") == 360
+    assert parse_slurm_time_minutes("2-00:00:00") == 2880
+    assert parse_slurm_time_minutes("00:00:30") == 1
+    with pytest.raises(ValueError, match="Invalid SLURM time limit"):
+        parse_slurm_time_minutes("6h")
+
+    assert parse_gres_gpu_count(None) == 0
+    assert parse_gres_gpu_count("gpu:l40s:3") == 3
+    with pytest.raises(ValueError, match="Cannot parse GPU count"):
+        parse_gres_gpu_count("gpu:l40s:many")
+
+    # Custom/lab partitions bypass public caps cleanly.
+    validate_orcd_partition_limits("lab_custom_gpu", gres="gpu:b200:8", time_limit="7-00:00:00")
+
+    # Public mit_normal_gpu caps at 2 GPUs and 6 hours.
+    validate_orcd_partition_limits("mit_normal_gpu", gres="gpu:l40s:2", time_limit="06:00:00")
+    with pytest.raises(ValueError, match="exceeds MIT ORCD public limit \\(2 GPU"):
+        validate_orcd_partition_limits("mit_normal_gpu", gres="gpu:l40s:3", time_limit="02:00:00")
+    with pytest.raises(ValueError, match="exceeds MIT ORCD public limit \\(360m\\)"):
+        validate_orcd_partition_limits("mit_normal_gpu", gres="gpu:l40s:1", time_limit="08:00:00")
+
+    # Public mit_quicktest caps at 0 GPUs and 15 min.
+    with pytest.raises(ValueError, match="exceeds MIT ORCD public limit \\(15m\\)"):
+        render_orcd_sbatch(
+            "stage1-leak-test", source="eicu", hardware="orcd-quicktest", time_limit="00:30:00"
         )

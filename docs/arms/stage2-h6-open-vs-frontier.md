@@ -48,7 +48,11 @@ mcharness plan-arm stage2-h6 \
   -- --allow-remote-patient-data --wordings 4 --repeats 2 --cases-per-window 48
 ```
 
-For **MIMIC-IV 2.2**, compare open-weight tiers strictly **locally on ORCD** (defaults to **`orcd-b200-1`** 180 GB fitting 3 vLLM tiers on one card, or `--preemptable` **`orcd-h200-1`**; `modal-overflow` is hard-blocked on `CREDENTIALED` MIMIC-IV):
+For **MIMIC-IV 2.2**, compare open-weight tiers strictly **locally on ORCD** (defaults to **`orcd-b200-1`** 180 GB fitting 3 vLLM tiers on one card, or `--preemptable` **`orcd-h200-1`** 140 GB with `#SBATCH --requeue`; `modal-overflow` is hard-blocked on `CREDENTIALED` MIMIC-IV):
+
+- **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
+  - Use `sinfo -p mit_normal_gpu,mit_preemptable -O Partition,Nodes,CPUs,Memory,Gres -e` to check live `H200` (13 public nodes) / `B200` availability before launching 3-tier vLLM runs ([Available Resources](https://orcd-docs.mit.edu/running-jobs/available-resources/)).
+  - Review [ORCD Data Security](https://orcd-docs.mit.edu/data-security/) before running any patient-derived dataset; keep `MIMIC-IV` strictly inside `--net --network=none` Apptainer containers ([ORCD Apptainer](https://orcd-docs.mit.edu/software/apptainer/)).
 
 ```bash
 mcharness render-sbatch stage2-h6 --source mimic_iv --out work/h6_mimic_local.sbatch
