@@ -10,6 +10,7 @@ from pathlib import Path
 
 from mcharness import __version__
 from mcharness.config import SandboxBackend
+from mcharness.hardware import HARDWARE_FLEET
 from mcharness.inspect_bridge import build_inspect_sandbox_spec
 from mcharness.judgemaxxing import (
     JUDGEMAXXING_ARMS,
@@ -17,6 +18,7 @@ from mcharness.judgemaxxing import (
     build_arm_profile,
     build_control_arena_setting,
     render_orcd_sbatch,
+    resolve_arm_hardware,
     run_arm_isolated,
 )
 from mcharness.provenance import scan_for_phi_and_ids
@@ -34,24 +36,34 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-arms", help="List all registered judgemaxxing arms and runbook links.")
 
-    p_plan = sub.add_parser("plan-arm", help="Print resolved isolation plan & command JSON.")
+    sub.add_parser(
+        "list-hardware",
+        help="List verified MIT Critical Data hardware profiles (ORCD, Brev, Modal, Mac).",
+    )
+
+    p_plan = sub.add_parser("plan-arm", help="Print resolved isolation & hardware plan JSON.")
     p_plan.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
     p_plan.add_argument("--source", default="synthetic")
     p_plan.add_argument(
         "--backend",
-        default=SandboxBackend.APPTAINER.value,
+        default=None,
         choices=[b.value for b in SandboxBackend],
     )
+    p_plan.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
+    p_plan.add_argument("--preemptable", action="store_true")
     p_plan.add_argument("--allow-remote-api", action="store_true")
     p_plan.add_argument("--allowed-host", action="append", default=[])
 
     p_sbatch = sub.add_parser("render-sbatch", help="Generate an MIT ORCD Apptainer SLURM script.")
     p_sbatch.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
     p_sbatch.add_argument("--source", default="eicu")
-    p_sbatch.add_argument("--partition", default="mit_normal_gpu")
-    p_sbatch.add_argument("--gres", default="gpu:l40s:1")
-    p_sbatch.add_argument("--mem", default="48G")
-    p_sbatch.add_argument("--time", dest="time_limit", default="02:00:00")
+    p_sbatch.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
+    p_sbatch.add_argument("--preemptable", action="store_true")
+    p_sbatch.add_argument("--partition", default=None)
+    p_sbatch.add_argument("--gres", default=None)
+    p_sbatch.add_argument("--mem", default=None)
+    p_sbatch.add_argument("--time", dest="time_limit", default=None)
+    p_sbatch.add_argument("--vllm-sif", default=None)
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -62,6 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=SandboxBackend.SUBPROCESS.value,
         choices=[b.value for b in SandboxBackend],
     )
+    p_run.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
     p_run.add_argument("--workdir", default=None)
     p_run.add_argument("--timeout", type=int, default=60)
 
@@ -99,11 +112,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
+    if args.command == "list-hardware":
+        payload = [HARDWARE_FLEET[k].to_dict() for k in sorted(HARDWARE_FLEET)]
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if args.command == "plan-arm":
+        hw = resolve_arm_hardware(
+            args.arm_id,
+            source=args.source,
+            hardware=args.hardware,
+            prefer_preemptable=args.preemptable,
+        )
         profile = build_arm_profile(
             args.arm_id,
             source=args.source,
-            backend=SandboxBackend(args.backend),
+            backend=SandboxBackend(args.backend) if args.backend else None,
+            hardware=hw.profile_id,
             allow_remote_api=args.allow_remote_api,
             allowed_hosts=tuple(args.allowed_host),
         )
@@ -111,6 +136,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         outer = build_sandbox_command(profile, inner)
         plan = {
             "arm": JUDGEMAXXING_ARMS[args.arm_id].to_dict(),
+            "hardware": hw.to_dict(),
             "settings_fingerprint": profile.fingerprint(),
             "isolation_profile": profile.to_dict(),
             "control_arena_setting": build_control_arena_setting(
@@ -127,10 +153,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         script = render_orcd_sbatch(
             args.arm_id,
             source=args.source,
+            hardware=args.hardware,
+            prefer_preemptable=args.preemptable,
             partition=args.partition,
             gres=args.gres,
             mem=args.mem,
             time_limit=args.time_limit,
+            vllm_sif=args.vllm_sif,
+            extra_args=passthrough,
         )
         if args.out:
             out_path = Path(args.out)
@@ -146,6 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.arm_id,
             source=args.source,
             backend=SandboxBackend(args.backend),
+            hardware=args.hardware,
             extra_args=passthrough,
             workdir=args.workdir,
             timeout=args.timeout,

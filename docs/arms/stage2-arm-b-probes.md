@@ -29,15 +29,10 @@ mcharness run-arm stage2-arm-b --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
+- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with fallbacks to **`orcd-h200-1`** (`--preemptable`), **`brev-h100-1`**, or **`orcd-l40s-1`**.
+
 ```bash
-# Generate an ORCD GPU batch script reusing Stage 1 cache & strict --network=none
-mcharness render-sbatch stage2-arm-b \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:h100:1 \
-  --mem 64G \
-  --time 03:00:00 \
-  --out work/arm_b_probes.sbatch
+mcharness render-sbatch stage2-arm-b --source eicu --out work/arm_b_probes.sbatch
 
 sbatch work/arm_b_probes.sbatch
 ```

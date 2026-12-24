@@ -29,14 +29,10 @@ mcharness run-arm track2b-swarms --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress, Powered `cpw>=180`)
 
+- **Hardware routing:** Defaults to **`orcd-b200-1`** (`mit_normal_gpu`, 1× B200 180 GB, 12 CPUs, 128G), with fallbacks to **`orcd-h200-1`** (`--preemptable`), **`orcd-l40s-3`**, or **`brev-h100-3`**.
+
 ```bash
-mcharness render-sbatch track2b-swarms \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:b200:1 \
-  --mem 96G \
-  --time 06:00:00 \
-  --out work/track2b_eicu.sbatch
+mcharness render-sbatch track2b-swarms --source eicu --out work/track2b_eicu.sbatch
 
 sbatch work/track2b_eicu.sbatch
 ```

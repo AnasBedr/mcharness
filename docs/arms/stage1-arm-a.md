@@ -40,10 +40,14 @@ mcharness run-arm stage1-arm-a --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress) — eICU Demo & Confirmatory MIMIC-IV
 
+- **Hardware routing:** `stage1-leak-test` defaults to **`orcd-cpu`** (`mit_normal`, 8 CPUs, 32G — zero GPU QOS consumed); `stage1-bridge` & `stage1-arm-a` default to **`orcd-l40s-1`** (`mit_normal_gpu`, 1× L40S 48 GB) with `--preemptable` fallback to **`orcd-h200-1` / `orcd-a100-1`** (excluding `node1700,node1801,node3801`).
+
 ```bash
 # Generate zero-egress ORCD SLURM scripts (:ro /orcd/pool/006/lceli_shared)
-mcharness render-sbatch stage1-leak-test --source eicu --gres gpu:l40s:1 --out work/s1_leak.sbatch
-mcharness render-sbatch stage1-arm-a --source mimic_iv --gres gpu:h100:1 --mem 64G --time 04:00:00 --out work/s1_mimic.sbatch
+mcharness render-sbatch stage1-leak-test --source mimic_iv --out work/s1_leak.sbatch
+mcharness render-sbatch stage1-arm-a --source mimic_iv --out work/s1_mimic.sbatch
+# If mit_normal_gpu hits QOSMaxGRESPerUser, use preemptable H200/A100 fallback:
+mcharness render-sbatch stage1-arm-a --source mimic_iv --preemptable --out work/s1_mimic_pre.sbatch
 
 # Submit to ORCD
 sbatch work/s1_leak.sbatch

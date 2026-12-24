@@ -31,16 +31,12 @@ mcharness run-arm stage3-arm-e --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress — Above-Floor Judge Models)
 
-To avoid the `uninformative_at_floor` transcript-judge floor seen on smaller 11B models, run Arm E on ORCD with a stronger open-weight judge (`Qwen2.5-72B`, `Qwen3-32B`, `Qwen4-35B-A3B`, or `INTELLECT-4` on B200s):
+- **Hardware routing:** Defaults to **`orcd-l40s-1`** (matching `judgemaxxing/scripts/orcd_arm_e_observer_eicu.sbatch`); pass `--hardware orcd-b200-1` or `--preemptable` (`orcd-h200-1`) when running larger 72B+ open-weight judges to clear the Arm E recall floor.
 
 ```bash
-mcharness render-sbatch stage3-arm-e \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:b200:1 \
-  --mem 128G \
-  --time 04:00:00 \
-  --out work/arm_e_observer.sbatch
+mcharness render-sbatch stage3-arm-e --source eicu --out work/arm_e_observer.sbatch
+# Or with B200 (180 GB) for 72B+ judges:
+mcharness render-sbatch stage3-arm-e --source eicu --hardware orcd-b200-1 --out work/arm_e_b200.sbatch
 
 sbatch work/arm_e_observer.sbatch
 ```

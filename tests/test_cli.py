@@ -22,6 +22,10 @@ def test_cli_help_version_list_and_verify(capsys: pytest.CaptureFixture[str]) ->
     arms = json.loads(capsys.readouterr().out)
     assert len(arms) == 10
 
+    assert main(["list-hardware"]) == 0
+    hw_list = json.loads(capsys.readouterr().out)
+    assert any(h["profile_id"] == "orcd-b200-1" for h in hw_list)
+
     assert main(["verify-isolation"]) == 0
     avail = json.loads(capsys.readouterr().out)
     assert avail["subprocess"] is True

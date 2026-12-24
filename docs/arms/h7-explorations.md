@@ -31,14 +31,10 @@ mcharness run-arm h7-explorations --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
+- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with fallbacks to **`orcd-h200-1`** (`--preemptable`), **`orcd-l40s-1`**, or **`brev-h100-1`**.
+
 ```bash
-mcharness render-sbatch h7-explorations \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:h100:1 \
-  --mem 64G \
-  --time 03:00:00 \
-  --out work/h7_explorations.sbatch
+mcharness render-sbatch h7-explorations --source eicu --out work/h7_explorations.sbatch
 
 sbatch work/h7_explorations.sbatch
 ```

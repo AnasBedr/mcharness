@@ -28,17 +28,15 @@ mcharness run-arm stage3-arm-d --source synthetic --backend subprocess -- \
 
 ---
 
-## 3. MIT ORCD (SLURM + Apptainer Zero-Egress on H100/B200)
+## 3. MIT ORCD (SLURM + Apptainer Zero-Egress on B200 / H200 / H100)
+
+- **Hardware routing:** Defaults to **`orcd-b200-1`** (`mit_normal_gpu`, 1× B200 180 GB, 12 CPUs, 128G, `torch >= 2.10` Blackwell guard) with `--preemptable` fallback to **`orcd-h200-1`** (141 GB Hopper, excluding `node1700,node1801,node3801`).
 
 ```bash
-# Budget an 80GB+ card (H100 or B200) for LoRA judge weight updates
-mcharness render-sbatch stage3-arm-d \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:b200:1 \
-  --mem 128G \
-  --time 06:00:00 \
-  --out work/arm_d_continual.sbatch
+# Budget an 80-180 GB card (B200 or H200) for LoRA judge weight updates
+mcharness render-sbatch stage3-arm-d --source eicu --out work/arm_d_continual.sbatch
+# Or preemptable H200 fallback:
+mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable --out work/arm_d_pre.sbatch
 
 sbatch work/arm_d_continual.sbatch
 ```

@@ -44,15 +44,10 @@ mcharness plan-arm stage2-h6 \
   -- --allow-remote-patient-data --wordings 4 --repeats 2 --cases-per-window 48
 ```
 
-For **MIMIC-IV 2.2**, compare open-weight tiers strictly **locally on ORCD** (zero external APIs):
+For **MIMIC-IV 2.2**, compare open-weight tiers strictly **locally on ORCD** (defaults to **`orcd-b200-1`** 180 GB fitting 3 vLLM tiers on one card, or `--preemptable` **`orcd-h200-1`**; `modal-overflow` is hard-blocked on `CREDENTIALED` MIMIC-IV):
 
 ```bash
-mcharness render-sbatch stage2-h6 \
-  --source mimic_iv \
-  --gres gpu:b200:1 \
-  --mem 128G \
-  --time 04:00:00 \
-  --out work/h6_mimic_local.sbatch
+mcharness render-sbatch stage2-h6 --source mimic_iv --out work/h6_mimic_local.sbatch
 ```
 
 ---

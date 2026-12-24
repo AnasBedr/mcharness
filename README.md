@@ -37,14 +37,19 @@ pytest
 # Inspect available isolation backends on this host
 mcharness verify-isolation
 
-# List all registered judgemaxxing arms and runbooks
+# List all registered judgemaxxing arms and verified lab hardware profiles
 mcharness list-arms
+mcharness list-hardware
 
-# Print a resolved isolation plan + settings fingerprint for Stage 1 Arm A on ORCD
+# Print a resolved isolation + hardware plan for Stage 1 Arm A on ORCD
 mcharness plan-arm stage1-arm-a --source mimic_iv --backend apptainer
 
-# Generate a zero-egress MIT ORCD Apptainer SLURM batch script
-mcharness render-sbatch stage1-arm-a --source mimic_iv --gres gpu:h100:1 --out work/stage1.sbatch
+# Generate an MIT ORCD Apptainer SLURM script matched to each arm's right hardware
+# (e.g., CPU mit_normal for Gate 0, 3x L40S for Arm C, B200/H200 for Arm D/H6;
+# add --preemptable when mit_normal_gpu hits QOSMaxGRESPerUser)
+mcharness render-sbatch stage1-leak-test --source mimic_iv --out work/gate0.sbatch
+mcharness render-sbatch stage2-arm-c --source eicu --out work/arm_c.sbatch
+mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable --out work/arm_d.sbatch
 
 # Verify an exported JSON summary is strictly ID/PHI-free
 mcharness check-export path/to/stage1_summary.json

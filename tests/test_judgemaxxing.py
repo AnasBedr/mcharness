@@ -81,6 +81,15 @@ def test_build_arm_profile_enforces_h6_and_mimic_rules() -> None:
     assert h6.network_policy is NetworkPolicy.ALLOWLIST
     assert h6.allow_remote_patient_data is True
 
+    # Reject incompatible container image override when vLLM >= 0.37 is required.
+    with pytest.raises(ValueError, match="provides vLLM 0.10"):
+        build_arm_profile(
+            "stage3-arm-d",
+            source="mimic_iv",
+            container_image="/orcd/pool/006/lceli_shared/models/gpu-arms/vllm-0.10.2.sif",
+            required_vllm_version=(0, 37),
+        )
+
     # Command & ControlArena setting check.
     cmd = build_arm_command("stage3-arm-e", source="synthetic", extra_args=["--seed", "7"])
     assert cmd[:4] == [

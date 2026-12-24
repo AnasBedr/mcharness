@@ -29,14 +29,10 @@ mcharness run-arm stage2-arm-c --source synthetic --backend subprocess -- \
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
+- **Hardware routing:** Defaults to **`orcd-l40s-3`** (`mit_normal_gpu`, `gpu:l40s:3`, 12 CPUs, 96G, 8h — matching `judgemaxxing/scripts/orcd_arm_c_committees_eicu.sbatch`), with fallbacks to `orcd-b200-1`, `brev-h100-3`, or `--preemptable` (`orcd-h200-1`).
+
 ```bash
-mcharness render-sbatch stage2-arm-c \
-  --source eicu \
-  --partition mit_normal_gpu \
-  --gres gpu:b200:1 \
-  --mem 96G \
-  --time 04:00:00 \
-  --out work/arm_c_committees.sbatch
+mcharness render-sbatch stage2-arm-c --source eicu --out work/arm_c_committees.sbatch
 
 sbatch work/arm_c_committees.sbatch
 ```

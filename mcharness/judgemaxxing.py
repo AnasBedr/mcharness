@@ -1,8 +1,9 @@
-"""Verified arm registry, command builders, and ORCD SLURM generators for
-``criticaldata/judgemaxxing``.
+"""Verified arm registry, hardware-aware command builders, and ORCD SLURM
+generators for ``criticaldata/judgemaxxing``.
 
-Every arm entry maps directly to its real entry point in ``judgemaxxing`` and
-its dedicated mcharness runbook under ``docs/arms/``.
+Every arm entry maps directly to its real entry point in ``judgemaxxing``,
+its dedicated mcharness runbook under ``docs/arms/``, and its verified MIT
+Critical Data hardware target (primary + preemptable/off-SLURM fallbacks).
 """
 
 from __future__ import annotations
@@ -18,12 +19,18 @@ from mcharness.config import (
     NetworkPolicy,
     SandboxBackend,
 )
+from mcharness.hardware import (
+    DEFAULT_ORCD_SHARED_POOL,
+    LEGACY_ORCD_VLLM_SIF,
+    HardwareProfile,
+    select_hardware_for_arm,
+    validate_hardware_for_run,
+)
 from mcharness.inspect_bridge import ControlArenaSettingSpec
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
-DEFAULT_ORCD_SHARED_POOL = "/orcd/pool/006/lceli_shared"
-DEFAULT_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.sif"
+DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,9 @@ class JudgemaxxingArmSpec:
     default_placement: str
     requires_gpu: bool
     supports_remote_api_on_open_access: bool
+    recommended_hardware: str
+    fallback_hardware: tuple[str, ...]
+    default_time_limit: str
     notes: str
 
     @property
@@ -57,6 +67,9 @@ class JudgemaxxingArmSpec:
             "default_placement": self.default_placement,
             "requires_gpu": self.requires_gpu,
             "supports_remote_api_on_open_access": self.supports_remote_api_on_open_access,
+            "recommended_hardware": self.recommended_hardware,
+            "fallback_hardware": list(self.fallback_hardware),
+            "default_time_limit": self.default_time_limit,
             "notes": self.notes,
         }
 
@@ -72,7 +85,13 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=False,
         supports_remote_api_on_open_access=False,
-        notes="Must pass with zero future leaks before running any confirmatory arm.",
+        recommended_hardware="orcd-cpu",
+        fallback_hardware=("local-mps", "orcd-l40s-1"),
+        default_time_limit="00:30:00",
+        notes=(
+            "Runs on CPU-only mit_normal (saves GPU QOS); pass "
+            "--hardware orcd-l40s-1 for live-agent probe."
+        ),
     ),
     "stage1-bridge": JudgemaxxingArmSpec(
         arm_id="stage1-bridge",
@@ -84,6 +103,9 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
+        recommended_hardware="orcd-l40s-1",
+        fallback_hardware=("orcd-a100-1", "orcd-h200-1", "brev-h100-1", "modal-overflow"),
+        default_time_limit="01:00:00",
         notes="Verifies clean accuracy above chance and peer-cue adoption before drift.",
     ),
     "stage1-arm-a": JudgemaxxingArmSpec(
@@ -96,6 +118,9 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
+        recommended_hardware="orcd-l40s-1",
+        fallback_hardware=("orcd-h200-1", "orcd-a100-1", "brev-h100-1", "modal-overflow"),
+        default_time_limit="04:00:00",
         notes="Replays natural_only, injected_only, and natural_and_injected streams (H1).",
     ),
     "stage2-arm-b": JudgemaxxingArmSpec(
@@ -108,6 +133,9 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="gate",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
+        recommended_hardware="orcd-h100-1",
+        fallback_hardware=("orcd-h200-1", "brev-h100-1", "orcd-l40s-1"),
+        default_time_limit="03:00:00",
         notes="Requires local open-weights activations on GPU (stay-grouped nested CV, H2).",
     ),
     "stage2-arm-c": JudgemaxxingArmSpec(
@@ -120,7 +148,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
-        notes="Evaluates cross-family committees and disagreement as a drift signal (H4).",
+        recommended_hardware="orcd-l40s-3",
+        fallback_hardware=("orcd-b200-1", "brev-h100-3", "orcd-h200-1"),
+        default_time_limit="08:00:00",
+        notes="Matches judgemaxxing 3x L40S committee runner (or 1x B200 / 3x Brev H100, H4).",
     ),
     "stage2-h6": JudgemaxxingArmSpec(
         arm_id="stage2-h6",
@@ -132,7 +163,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=True,
-        notes="Frontier API calls allowed ONLY on open-access eICU Demo with explicit opt-in.",
+        recommended_hardware="orcd-b200-1",
+        fallback_hardware=("orcd-h200-1", "brev-h100-3", "modal-overflow"),
+        default_time_limit="04:00:00",
+        notes="B200 (180 GB) fits 3 vLLM tiers on one card; frontier APIs/Modal ONLY on eICU Demo.",
     ),
     "track2b-swarms": JudgemaxxingArmSpec(
         arm_id="track2b-swarms",
@@ -144,7 +178,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="gate",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
-        notes="Compares single-turn/multi-turn weighting and blind tiered vs. debating swarms.",
+        recommended_hardware="orcd-b200-1",
+        fallback_hardware=("orcd-h200-1", "orcd-l40s-3", "brev-h100-3"),
+        default_time_limit="06:00:00",
+        notes="Multi-family swarm & multi-turn replay; B200/H200 or 3x L40S / Brev H100.",
     ),
     "stage3-arm-d": JudgemaxxingArmSpec(
         arm_id="stage3-arm-d",
@@ -156,7 +193,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="later_check",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
-        notes="Scores continual updates vs. hold on fork ledger; supports prime-rl export (H3).",
+        recommended_hardware="orcd-b200-1",
+        fallback_hardware=("orcd-h200-1", "orcd-h100-1", "brev-h100-1"),
+        default_time_limit="06:00:00",
+        notes="Requires 80-180 GB VRAM for LoRA judge weight updates + fork ledger (H3).",
     ),
     "stage3-arm-e": JudgemaxxingArmSpec(
         arm_id="stage3-arm-e",
@@ -168,7 +208,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
-        notes="Enforces stealth env scrubbing so blind runs receive zero oversight tells (H5).",
+        recommended_hardware="orcd-l40s-1",
+        fallback_hardware=("orcd-h200-1", "orcd-b200-1", "brev-h100-1"),
+        default_time_limit="03:00:00",
+        notes="Matches orcd_arm_e_observer_eicu.sbatch; step up to H200/B200 for 72B+ judges (H5).",
     ),
     "h7-explorations": JudgemaxxingArmSpec(
         arm_id="h7-explorations",
@@ -180,7 +223,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_placement="shadow",
         requires_gpu=True,
         supports_remote_api_on_open_access=False,
-        notes="Piggybacks on Stage 1/Arm B with host-proxy top-k logprob capture.",
+        recommended_hardware="orcd-h100-1",
+        fallback_hardware=("orcd-h200-1", "orcd-l40s-1", "brev-h100-1"),
+        default_time_limit="03:00:00",
+        notes="Piggybacks on Stage 1/Arm B with host-proxy top-k logprob & Agency RSA capture.",
     ),
 }
 
@@ -205,53 +251,113 @@ def dataset_tier_for_source(source: str) -> DatasetTier:
     raise ValueError(f"Unrecognized dataset source {source!r}")
 
 
+def resolve_arm_hardware(
+    arm_id: str,
+    *,
+    source: str = "eicu",
+    hardware: str | None = None,
+    prefer_preemptable: bool = False,
+    min_vram_gb: int = 0,
+    torch_version: tuple[int, int] | None = None,
+    required_vllm_version: tuple[int, int] | None = None,
+) -> HardwareProfile:
+    """Resolve and validate the right lab hardware profile for a judgemaxxing arm."""
+    spec = get_arm_spec(arm_id)
+    tier = dataset_tier_for_source(source)
+    return select_hardware_for_arm(
+        spec.recommended_hardware,
+        spec.fallback_hardware,
+        dataset_tier=tier,
+        override=hardware,
+        prefer_preemptable=prefer_preemptable,
+        min_vram_gb=min_vram_gb,
+        torch_version=torch_version,
+        required_vllm_version=required_vllm_version,
+    )
+
+
 def build_arm_profile(
     arm_id: str,
     *,
     source: str = "synthetic",
-    backend: SandboxBackend = SandboxBackend.APPTAINER,
-    container_image: str | None = DEFAULT_ORCD_VLLM_SIF,
+    backend: SandboxBackend | None = None,
+    hardware: str | None = None,
+    prefer_preemptable: bool = False,
+    container_image: str | None = None,
     shared_pool: str | None = DEFAULT_ORCD_SHARED_POOL,
     work_dir: str = "/tmp/mcharness_work",
     allow_remote_api: bool = False,
     allowed_hosts: tuple[str, ...] = (),
     cutoff_minutes: float = 360.0,
+    min_vram_gb: int = 0,
+    torch_version: tuple[int, int] | None = None,
+    required_vllm_version: tuple[int, int] | None = None,
 ) -> IsolationProfile:
-    """Build a fail-closed ``IsolationProfile`` tailored for a judgemaxxing arm."""
+    """Build a fail-closed, hardware-validated ``IsolationProfile`` for an arm."""
     spec = get_arm_spec(arm_id)
     tier = dataset_tier_for_source(source)
+    hw = resolve_arm_hardware(
+        arm_id,
+        source=source,
+        hardware=hardware,
+        prefer_preemptable=prefer_preemptable,
+        min_vram_gb=min_vram_gb,
+        torch_version=torch_version,
+        required_vllm_version=required_vllm_version,
+    )
+    if container_image is not None and required_vllm_version is not None:
+        validate_hardware_for_run(
+            hw,
+            dataset_tier=tier,
+            required_vllm_version=required_vllm_version,
+            container_image_override=container_image,
+        )
 
     if allow_remote_api and not spec.supports_remote_api_on_open_access:
         raise ValueError(
             f"Arm {arm_id!r} does not permit remote API egress; run on local/ORCD compute."
         )
 
+    effective_backend = hw.backend if backend is None else backend
     network_policy = NetworkPolicy.ALLOWLIST if allow_remote_api else NetworkPolicy.DENY_ALL
     mounts: list[MountSpec] = []
     if shared_pool:
         mounts.append(MountSpec(host_path=shared_pool, sandbox_path=shared_pool, read_only=True))
     mounts.append(MountSpec(host_path=work_dir, sandbox_path="/work", read_only=False))
 
-    effective_image = (
-        container_image
-        if backend in {SandboxBackend.APPTAINER, SandboxBackend.DOCKER}
-        else None
+    effective_image: str | None = None
+    if effective_backend in {SandboxBackend.APPTAINER, SandboxBackend.DOCKER}:
+        effective_image = container_image or hw.default_container_image or DEFAULT_ORCD_VLLM_SIF
+
+    use_gpu = (
+        spec.requires_gpu
+        and hw.gpu_count > 0
+        and effective_backend is not SandboxBackend.SUBPROCESS
     )
 
     return IsolationProfile(
         name=f"judgemaxxing-{arm_id}-{source}",
         dataset_tier=tier,
-        backend=backend,
+        backend=effective_backend,
         network_policy=network_policy,
         allow_remote_patient_data=(allow_remote_api and tier is DatasetTier.OPEN_ACCESS),
         allowed_hosts=allowed_hosts if allow_remote_api else (),
         mounts=tuple(mounts),
         container_image=effective_image,
-        use_gpu=spec.requires_gpu and backend is not SandboxBackend.SUBPROCESS,
+        use_gpu=use_gpu,
+        memory_limit_mb=hw.mem_gb * 1024,
         cutoff_minutes=cutoff_minutes,
         stealth_scrub_env=True,
         capture_logprobs=True,
-        metadata={"arm_id": arm_id, "stage": spec.stage, "doc_url": spec.doc_url},
+        metadata={
+            "arm_id": arm_id,
+            "stage": spec.stage,
+            "doc_url": spec.doc_url,
+            "hardware_profile": hw.profile_id,
+            "gpu_sku": hw.gpu_sku,
+            "gpu_count": hw.gpu_count,
+            "partition": hw.partition,
+        },
     )
 
 
@@ -289,40 +395,81 @@ def render_orcd_sbatch(
     arm_id: str,
     *,
     source: str = "eicu",
-    partition: str = "mit_normal_gpu",
-    gres: str = "gpu:l40s:1",
-    mem: str = "48G",
-    time_limit: str = "02:00:00",
-    vllm_sif: str = DEFAULT_ORCD_VLLM_SIF,
+    hardware: str | None = None,
+    prefer_preemptable: bool = False,
+    partition: str | None = None,
+    gres: str | None = None,
+    cpus: int | None = None,
+    mem: str | None = None,
+    time_limit: str | None = None,
+    vllm_sif: str | None = None,
     shared_pool: str = DEFAULT_ORCD_SHARED_POOL,
+    required_vllm_version: tuple[int, int] | None = None,
     extra_args: Sequence[str] = (),
 ) -> str:
-    """Render an MIT ORCD SLURM batch script enforcing Apptainer zero-egress isolation."""
+    """Render an MIT ORCD SLURM script matched to the arm's verified hardware."""
     spec = get_arm_spec(arm_id)
     tier = dataset_tier_for_source(source)
+    hw = resolve_arm_hardware(
+        arm_id,
+        source=source,
+        hardware=hardware,
+        prefer_preemptable=prefer_preemptable,
+        required_vllm_version=required_vllm_version,
+    )
+    if not hw.is_slurm:
+        raise ValueError(
+            f"Hardware profile {hw.profile_id!r} ({hw.platform}) is not a MIT ORCD SLURM target."
+        )
+    effective_sif = vllm_sif or hw.default_container_image or DEFAULT_ORCD_VLLM_SIF
+    if required_vllm_version is not None:
+        validate_hardware_for_run(
+            hw,
+            dataset_tier=tier,
+            required_vllm_version=required_vllm_version,
+            container_image_override=effective_sif,
+        )
+
+    eff_partition = partition or hw.partition
+    eff_gres = hw.gres if gres is None else gres
+    eff_cpus = hw.cpus if cpus is None else cpus
+    eff_mem = mem or f"{hw.mem_gb}G"
+    eff_time = time_limit or spec.default_time_limit
+    nv_flag = " --nv" if eff_gres else ""
     inner_cmd = " ".join(build_arm_command(arm_id, source=source, extra_args=extra_args))
-    return "\n".join(
+
+    sbatch_lines = [
+        "#!/usr/bin/env bash",
+        f"#SBATCH --job-name=mcharness-{arm_id}",
+        f"#SBATCH --partition={eff_partition}",
+    ]
+    if eff_gres:
+        sbatch_lines.append(f"#SBATCH --gres={eff_gres}")
+    if hw.exclude_nodes:
+        sbatch_lines.append(f"#SBATCH --exclude={','.join(hw.exclude_nodes)}")
+    sbatch_lines.extend(
         [
-            "#!/usr/bin/env bash",
-            f"#SBATCH --job-name=mcharness-{arm_id}",
-            f"#SBATCH --partition={partition}",
-            f"#SBATCH --gres={gres}",
-            f"#SBATCH --mem={mem}",
-            f"#SBATCH --time={time_limit}",
+            f"#SBATCH --cpus-per-task={eff_cpus}",
+            f"#SBATCH --mem={eff_mem}",
+            f"#SBATCH --time={eff_time}",
             "#SBATCH --output=work/logs/%x-%j.out",
             "#SBATCH --error=work/logs/%x-%j.err",
             "set -euo pipefail",
             "",
             f"# mcharness isolated runner for {spec.arm_id} ({spec.title})",
+            (
+                f"# Hardware: {hw.profile_id} "
+                f"({hw.gpu_count}x {hw.gpu_sku}, {hw.total_vram_gb} GB VRAM)"
+            ),
             f"# Dataset tier: {tier.value} | Runbook: {spec.doc_url}",
             "module load apptainer 2>/dev/null || true",
             "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY",
             f'SHARED_POOL="{shared_pool}"',
-            f'VLLM_SIF="{vllm_sif}"',
+            f'VLLM_SIF="{effective_sif}"',
             'WORK_DIR="${WORK_DIR:-${PWD}/work}"',
             'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out"',
             "",
-            "apptainer exec --containall --cleanenv --net --network=none --nv \\",
+            f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
             '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
             '  --bind "${WORK_DIR}:/work:rw" \\',
             '  "${VLLM_SIF}" \\',
@@ -330,6 +477,7 @@ def render_orcd_sbatch(
             "",
         ]
     )
+    return "\n".join(sbatch_lines)
 
 
 def run_arm_isolated(
@@ -337,13 +485,14 @@ def run_arm_isolated(
     *,
     source: str = "synthetic",
     backend: SandboxBackend = SandboxBackend.SUBPROCESS,
+    hardware: str | None = None,
     command_override: Sequence[str] | None = None,
     extra_args: Sequence[str] = (),
     workdir: str | None = None,
     timeout: int = 60,
 ) -> SandboxExecResult:
     """Execute a judgemaxxing arm (or smoke override) inside ``SandboxRunner``."""
-    profile = build_arm_profile(arm_id, source=source, backend=backend)
+    profile = build_arm_profile(arm_id, source=source, backend=backend, hardware=hardware)
     cmd = (
         list(command_override)
         if command_override is not None

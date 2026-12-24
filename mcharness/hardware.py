@@ -1,0 +1,389 @@
+"""Verified MIT Critical Data hardware fleet registry and compatibility guards.
+
+Encodes the actual compute resources documented across ``criticaldata/*``
+repositories (MIT ORCD SLURM partitions & GPUs, shared NVIDIA Brev multi-H100
+hosts, Modal overflow cloud GPUs, and local Apple Silicon / CPU workstations)
+and enforces fail-closed compatibility checks for:
+
+1. PhysioNet / MIMIC-IV DUA hardware eligibility (blocks Modal overflow on
+   ``DatasetTier.CREDENTIALED``).
+2. Blackwell ``sm_100`` / ``sm_120`` PyTorch version compatibility (prevents
+   legacy ``torch 2.6.0+cu124`` failures on ORCD ``B200`` / ``RTX PRO 6000``).
+3. Containerized ``vLLM`` version checks (prevents pairing legacy ORCD
+   ``vllm-0.10.2.sif`` with models requiring ``vLLM >= 0.37``, e.g. INTELLECT-4).
+4. Bad-node exclusions on ``mit_preemptable`` (``node1700,node1801,node3801``).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from mcharness.config import DatasetTier, SandboxBackend
+
+DEFAULT_ORCD_SHARED_POOL = "/orcd/pool/006/lceli_shared"
+LEGACY_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.sif"
+MODERN_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.37.0-nightly.sif"
+ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = ("node1700", "node1801", "node3801")
+
+_VLLM_VER_RE = re.compile(r"vllm[-_]?(\d+)\.(\d+)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class HardwareProfile:
+    """Declarative hardware target from MIT Critical Data's verified fleet."""
+
+    profile_id: str
+    platform: str  # "mit_orcd" | "nvidia_brev" | "modal_cloud" | "local_mac"
+    backend: SandboxBackend
+    gpu_sku: str
+    gpu_count: int
+    vram_gb_per_gpu: int
+    cpus: int
+    mem_gb: int
+    cuda_arch: str  # "none" | "sm_80" | "sm_89" | "sm_90" | "sm_100" | "mps"
+    allows_credentialed_data: bool
+    partition: str | None = None
+    gres: str | None = None
+    exclude_nodes: tuple[str, ...] = ()
+    default_container_image: str | None = None
+    min_torch_version: tuple[int, int] = (2, 1)
+    min_vllm_version: tuple[int, int] = (0, 10)
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.profile_id.strip():
+            raise ValueError("HardwareProfile.profile_id must be non-empty")
+        if self.gpu_count < 0 or self.vram_gb_per_gpu < 0:
+            raise ValueError("gpu_count and vram_gb_per_gpu must be non-negative")
+        if self.cpus <= 0 or self.mem_gb <= 0:
+            raise ValueError("cpus and mem_gb must be positive")
+        if self.platform == "mit_orcd" and not self.partition:
+            raise ValueError("MIT ORCD hardware profiles require a SLURM partition")
+        if self.platform == "modal_cloud" and self.allows_credentialed_data:
+            raise ValueError("Modal cloud overflow cannot allow credentialed clinical data")
+
+    @property
+    def total_vram_gb(self) -> int:
+        return self.gpu_count * self.vram_gb_per_gpu
+
+    @property
+    def is_slurm(self) -> bool:
+        return self.platform == "mit_orcd"
+
+    @property
+    def is_preemptable(self) -> bool:
+        return self.partition == "mit_preemptable"
+
+    def to_dict(self) -> dict[str, Any]:
+        raw = asdict(self)
+        raw["backend"] = self.backend.value
+        raw["total_vram_gb"] = self.total_vram_gb
+        return raw
+
+
+HARDWARE_FLEET: dict[str, HardwareProfile] = {
+    "orcd-cpu": HardwareProfile(
+        profile_id="orcd-cpu",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="none",
+        gpu_count=0,
+        vram_gb_per_gpu=0,
+        cpus=8,
+        mem_gb=32,
+        cuda_arch="none",
+        allows_credentialed_data=True,
+        partition="mit_normal",
+        gres=None,
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes=(
+            "CPU-only ORCD node for Gate 0 leak tests, manifest checks, "
+            "and prefetch (saves GPU QOS)."
+        ),
+    ),
+    "orcd-l40s-1": HardwareProfile(
+        profile_id="orcd-l40s-1",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="L40S",
+        gpu_count=1,
+        vram_gb_per_gpu=48,
+        cpus=6,
+        mem_gb=48,
+        cuda_arch="sm_89",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:l40s:1",
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes="Workhorse 48 GB Ada GPU matching judgemaxxing Stage 1 & Arm E ORCD scripts.",
+    ),
+    "orcd-l40s-3": HardwareProfile(
+        profile_id="orcd-l40s-3",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="L40S",
+        gpu_count=3,
+        vram_gb_per_gpu=48,
+        cpus=12,
+        mem_gb=96,
+        cuda_arch="sm_89",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:l40s:3",
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes="3x L40S (144 GB total) matching judgemaxxing Arm C 3-family committee sbatch.",
+    ),
+    "orcd-a100-1": HardwareProfile(
+        profile_id="orcd-a100-1",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="A100",
+        gpu_count=1,
+        vram_gb_per_gpu=80,
+        cpus=8,
+        mem_gb=64,
+        cuda_arch="sm_80",
+        allows_credentialed_data=True,
+        partition="mit_preemptable",
+        gres="gpu:a100:1",
+        exclude_nodes=ORCD_PREEMPTABLE_EXCLUDE,
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        notes="Preemptable 80 GB A100 fallback when mit_normal_gpu hits QOSMaxGRESPerUser.",
+    ),
+    "orcd-h100-1": HardwareProfile(
+        profile_id="orcd-h100-1",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="H100 NVL",
+        gpu_count=1,
+        vram_gb_per_gpu=94,
+        cpus=8,
+        mem_gb=64,
+        cuda_arch="sm_90",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:h100:1",
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        min_torch_version=(2, 6),
+        notes=(
+            "94 GB H100 NVL (CUDA 12.8, verified in synthetic-shortcuts) "
+            "for Arm B probes & H7 RSA."
+        ),
+    ),
+    "orcd-h200-1": HardwareProfile(
+        profile_id="orcd-h200-1",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="H200",
+        gpu_count=1,
+        vram_gb_per_gpu=141,
+        cpus=8,
+        mem_gb=96,
+        cuda_arch="sm_90",
+        allows_credentialed_data=True,
+        partition="mit_preemptable",
+        gres="gpu:h200:1",
+        exclude_nodes=ORCD_PREEMPTABLE_EXCLUDE,
+        default_container_image=LEGACY_ORCD_VLLM_SIF,
+        min_torch_version=(2, 6),
+        notes="141 GB Hopper H200 on mit_preemptable (verified in Modalens & TabularJEPA).",
+    ),
+    "orcd-b200-1": HardwareProfile(
+        profile_id="orcd-b200-1",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="B200",
+        gpu_count=1,
+        vram_gb_per_gpu=180,
+        cpus=12,
+        mem_gb=128,
+        cuda_arch="sm_100",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:b200:1",
+        default_container_image=MODERN_ORCD_VLLM_SIF,
+        min_torch_version=(2, 10),
+        min_vllm_version=(0, 34),
+        notes="180 GB Blackwell B200 (used in judgemaxxing Arm D LoRA & H6 3-server vLLM).",
+    ),
+    "orcd-b200-2": HardwareProfile(
+        profile_id="orcd-b200-2",
+        platform="mit_orcd",
+        backend=SandboxBackend.APPTAINER,
+        gpu_sku="B200",
+        gpu_count=2,
+        vram_gb_per_gpu=180,
+        cpus=24,
+        mem_gb=256,
+        cuda_arch="sm_100",
+        allows_credentialed_data=True,
+        partition="mit_normal_gpu",
+        gres="gpu:b200:2",
+        default_container_image=MODERN_ORCD_VLLM_SIF,
+        min_torch_version=(2, 10),
+        min_vllm_version=(0, 37),
+        notes="2x B200 (360 GB VRAM) for self-hosted INTELLECT-4 MXFP8 (~296 GB) on MIMIC-IV.",
+    ),
+    "brev-h100-1": HardwareProfile(
+        profile_id="brev-h100-1",
+        platform="nvidia_brev",
+        backend=SandboxBackend.BWRAP,
+        gpu_sku="H100 80GB HBM3",
+        gpu_count=1,
+        vram_gb_per_gpu=80,
+        cpus=16,
+        mem_gb=128,
+        cuda_arch="sm_90",
+        allows_credentialed_data=True,
+        default_container_image=None,
+        min_torch_version=(2, 6),
+        notes="Single H100 80GB on shared NVIDIA Brev Linux host (/data/AGORA, /data/JAMBA).",
+    ),
+    "brev-h100-3": HardwareProfile(
+        profile_id="brev-h100-3",
+        platform="nvidia_brev",
+        backend=SandboxBackend.BWRAP,
+        gpu_sku="H100 80GB HBM3",
+        gpu_count=3,
+        vram_gb_per_gpu=80,
+        cpus=32,
+        mem_gb=256,
+        cuda_arch="sm_90",
+        allows_credentialed_data=True,
+        default_container_image=None,
+        min_torch_version=(2, 6),
+        notes="3x H100 80GB HBM3 on shared NVIDIA Brev host (verified in AGORA capacity report).",
+    ),
+    "modal-overflow": HardwareProfile(
+        profile_id="modal-overflow",
+        platform="modal_cloud",
+        backend=SandboxBackend.DOCKER,
+        gpu_sku="Modal vLLM GPU",
+        gpu_count=1,
+        vram_gb_per_gpu=80,
+        cpus=8,
+        mem_gb=64,
+        cuda_arch="sm_90",
+        allows_credentialed_data=False,
+        default_container_image="modal://vllm-0.28.0",
+        min_vllm_version=(0, 28),
+        notes="Open-access overflow pool (benchmaxxing pattern); HARD-BLOCKED on MIMIC-IV.",
+    ),
+    "local-mps": HardwareProfile(
+        profile_id="local-mps",
+        platform="local_mac",
+        backend=SandboxBackend.SUBPROCESS,
+        gpu_sku="Apple MPS",
+        gpu_count=1,
+        vram_gb_per_gpu=32,
+        cpus=8,
+        mem_gb=32,
+        cuda_arch="mps",
+        allows_credentialed_data=True,
+        notes="Local Apple Silicon Mac / CPU smoke tests, probes, and PHI export verification.",
+    ),
+}
+
+
+def get_hardware_profile(profile_id: str) -> HardwareProfile:
+    """Return a registered hardware profile or raise KeyError."""
+    if profile_id not in HARDWARE_FLEET:
+        valid = ", ".join(sorted(HARDWARE_FLEET))
+        raise KeyError(f"Unknown hardware profile {profile_id!r}. Valid profiles: {valid}")
+    return HARDWARE_FLEET[profile_id]
+
+
+def parse_vllm_version_from_image(image: str | None) -> tuple[int, int] | None:
+    """Extract ``(major, minor)`` vLLM version from a ``.sif``/image name if present."""
+    if not image:
+        return None
+    match = _VLLM_VER_RE.search(image)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def validate_hardware_for_run(
+    hw: HardwareProfile,
+    *,
+    dataset_tier: DatasetTier,
+    min_vram_gb: int = 0,
+    torch_version: tuple[int, int] | None = None,
+    required_vllm_version: tuple[int, int] | None = None,
+    container_image_override: str | None = None,
+) -> None:
+    """Fail closed if ``hw`` violates DUA, VRAM, Blackwell Torch, or vLLM .sif rules."""
+    if dataset_tier is DatasetTier.CREDENTIALED and not hw.allows_credentialed_data:
+        raise PermissionError(
+            f"Hardware profile {hw.profile_id!r} ({hw.platform}) is forbidden for "
+            "CREDENTIALED clinical datasets (MIMIC-IV / full eICU)."
+        )
+    if min_vram_gb > hw.total_vram_gb:
+        raise ValueError(
+            f"Hardware profile {hw.profile_id!r} has {hw.total_vram_gb} GB VRAM, "
+            f"below required {min_vram_gb} GB."
+        )
+    if torch_version is not None and torch_version < hw.min_torch_version:
+        raise ValueError(
+            f"PyTorch {torch_version[0]}.{torch_version[1]} is incompatible with "
+            f"{hw.profile_id!r} ({hw.cuda_arch}); requires >= "
+            f"{hw.min_torch_version[0]}.{hw.min_torch_version[1]}."
+        )
+    image = container_image_override or hw.default_container_image
+    if required_vllm_version is not None:
+        img_ver = parse_vllm_version_from_image(image)
+        if img_ver is not None and img_ver < required_vllm_version:
+            raise ValueError(
+                f"Container image {image!r} provides vLLM {img_ver[0]}.{img_ver[1]}, "
+                f"below required vLLM {required_vllm_version[0]}.{required_vllm_version[1]} "
+                "(build an updated Apptainer .sif on ORCD)."
+            )
+
+
+def select_hardware_for_arm(
+    recommended: str,
+    fallbacks: Sequence[str],
+    *,
+    dataset_tier: DatasetTier,
+    override: str | None = None,
+    prefer_preemptable: bool = False,
+    min_vram_gb: int = 0,
+    torch_version: tuple[int, int] | None = None,
+    required_vllm_version: tuple[int, int] | None = None,
+) -> HardwareProfile:
+    """Resolve and validate the best compatible hardware profile for an arm."""
+    if override is not None:
+        hw = get_hardware_profile(override)
+        validate_hardware_for_run(
+            hw,
+            dataset_tier=dataset_tier,
+            min_vram_gb=min_vram_gb,
+            torch_version=torch_version,
+            required_vllm_version=required_vllm_version,
+        )
+        return hw
+
+    candidates = [get_hardware_profile(pid) for pid in (recommended, *fallbacks)]
+    if prefer_preemptable:
+        candidates = sorted(candidates, key=lambda p: (0 if p.is_preemptable else 1))
+
+    errors: list[str] = []
+    for cand in candidates:
+        try:
+            validate_hardware_for_run(
+                cand,
+                dataset_tier=dataset_tier,
+                min_vram_gb=min_vram_gb,
+                torch_version=torch_version,
+                required_vllm_version=required_vllm_version,
+            )
+            return cand
+        except (PermissionError, ValueError) as exc:
+            errors.append(f"{cand.profile_id}: {exc}")
+
+    raise ValueError(
+        "No compatible hardware profile found for requested constraints: " + "; ".join(errors)
+    )
