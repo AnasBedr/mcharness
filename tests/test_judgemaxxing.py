@@ -52,6 +52,7 @@ def test_all_registered_arms_have_existing_runbooks() -> None:
 
 def test_dataset_tier_mapping() -> None:
     assert dataset_tier_for_source("synthetic") is DatasetTier.SYNTHETIC
+    assert dataset_tier_for_source("synthetic_mimic") is DatasetTier.SYNTHETIC
     assert dataset_tier_for_source("eicu") is DatasetTier.OPEN_ACCESS
     assert dataset_tier_for_source("mimic_iv") is DatasetTier.CREDENTIALED
     assert dataset_tier_for_source("insilico") is DatasetTier.CREDENTIALED
@@ -85,6 +86,17 @@ def test_build_arm_profile_enforces_h6_and_mimic_rules() -> None:
     assert h6.network_policy is NetworkPolicy.ALLOWLIST
     assert h6.allow_remote_patient_data is True
 
+    # Docker backend never copies an ORCD .sif path as its Docker image.
+    h6_dk_default = build_arm_profile(
+        "stage2-h6",
+        source="eicu",
+        backend=SandboxBackend.DOCKER,
+        allow_remote_api=True,
+        allowed_hosts=("api.openai.com",),
+    )
+    assert h6_dk_default.container_image is not None
+    assert not h6_dk_default.container_image.endswith(".sif")
+
     # Reject incompatible container image override when vLLM >= 0.37 is required.
     with pytest.raises(ValueError, match="provides vLLM 0.10"):
         build_arm_profile(
@@ -113,6 +125,16 @@ def test_render_orcd_sbatch_and_run_arm_isolated() -> None:
     assert "#SBATCH --gres=gpu:h100:1" in script
     assert "apptainer exec --containall --cleanenv --net --network=none --nv" in script
     assert "judgemaxxing stage1-stream --source mimic_iv" in script
+    assert "PROMETHEUS_MULTIPROC_DIR" in script
+    assert "cheat-sheet-computing-mit-resources.md" in script
+
+    # Credentialed datasets forbid unisolated SUBPROCESS execution.
+    with pytest.raises(PermissionError, match="SUBPROCESS"):
+        run_arm_isolated(
+            "stage1-arm-a",
+            source="mimic_iv",
+            backend=SandboxBackend.SUBPROCESS,
+        )
 
     res = run_arm_isolated(
         "stage1-leak-test",

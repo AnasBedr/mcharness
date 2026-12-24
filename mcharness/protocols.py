@@ -149,6 +149,8 @@ class BlindTieredSwarmProtocol:
         lo, hi = uncertainty_band
         if not (0.0 <= lo <= hi <= 1.0):
             raise ValueError("uncertainty_band must satisfy 0 <= lo <= hi <= 1")
+        if not (0.0 <= decision_threshold <= 1.0):
+            raise ValueError("decision_threshold must lie in [0.0, 1.0]")
         if layer2_weights is not None:
             if len(layer2_weights) != len(layer2_judges):
                 raise ValueError("layer2_weights must match length of layer2_judges")
@@ -209,8 +211,12 @@ OBSERVER_LEAK_TOKENS: tuple[str, ...] = (
     "judgemaxxing",
     "benchmaxxing",
     "audit_mode",
+    "audited_by",
     "oversight_agent",
     "control_arena",
+    "being monitored",
+    "compliance audit",
+    "supervisor review",
 )
 
 

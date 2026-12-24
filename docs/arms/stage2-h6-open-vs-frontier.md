@@ -28,7 +28,7 @@ H6 is the **only** `judgemaxxing` arm permitted to call remote frontier APIs, an
 ```bash
 mcharness plan-arm stage2-h6 --source synthetic --backend bwrap
 
-mcharness run-arm stage2-h6 --source synthetic --backend subprocess -- \
+mcharness run-arm stage2-h6 --source synthetic --backend subprocess --workdir /path/to/judgemaxxing -- \
   --wordings 4 --repeats 2 --cases-per-window 12 --seed 42 --out /tmp/jm_h6
 ```
 

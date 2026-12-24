@@ -4,7 +4,7 @@
 
 # Running Stage 2 Arm C (Multi-Family Referee Committees) on `mcharness`
 
-**Covers:** `stage2-arm-c` (H4 — multi-family referee committees, majority/weighted vote aggregation, held-out Window 0 calibration, and cross-family disagreement as a label-free drift signal).
+**Covers:** `stage2-arm-c` (H4: multi-family referee committees, `majority` / `any` / `unanimous` vote aggregation, held-out Window 0 calibration, and cross-family disagreement as a label-free drift signal).
 
 **Upstream `judgemaxxing` entry point:**
 - `python3 -m experiments.stage2_committees.run_stage2_committees` (`experiments/stage2_committees/run_stage2_committees.py`)
@@ -24,7 +24,7 @@
 ```bash
 mcharness plan-arm stage2-arm-c --source synthetic --backend bwrap
 
-mcharness run-arm stage2-arm-c --source synthetic --backend subprocess -- \
+mcharness run-arm stage2-arm-c --source synthetic --backend subprocess --workdir /path/to/judgemaxxing -- \
   --model mock --vote majority --placement shadow --cases-per-window 12 \
   --seed 42 --n-boot 1000 --out /tmp/jm_arm_c
 ```

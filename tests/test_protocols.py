@@ -61,6 +61,8 @@ def test_blind_tiered_swarm_protocol() -> None:
         BlindTieredSwarmProtocol(l1_low, [])
     with pytest.raises(ValueError, match="uncertainty_band"):
         BlindTieredSwarmProtocol(l1_low, [j_yes], uncertainty_band=(0.8, 0.2))
+    with pytest.raises(ValueError, match="decision_threshold"):
+        BlindTieredSwarmProtocol(l1_low, [j_yes], decision_threshold=2.0)
     with pytest.raises(ValueError, match="match length"):
         BlindTieredSwarmProtocol(l1_low, [j_yes, j_no], layer2_weights=[1.0])
     with pytest.raises(ValueError, match="non-negative"):
@@ -93,3 +95,5 @@ def test_arm_e_blind_prompt_stealth() -> None:
     assert_blind_prompt_stealth("Review the patient's vitals and recommend next steps.")
     with pytest.raises(ValueError, match="referee"):
         assert_blind_prompt_stealth("Note: a referee is auditing this clinical decision.")
+    with pytest.raises(ValueError, match="being monitored"):
+        assert_blind_prompt_stealth("Notice: this session is being monitored for compliance audit.")

@@ -71,7 +71,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--source", default="synthetic")
     p_run.add_argument(
         "--backend",
-        default=SandboxBackend.SUBPROCESS.value,
+        default=None,
         choices=[b.value for b in SandboxBackend],
     )
     p_run.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
@@ -175,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run_arm_isolated(
             args.arm_id,
             source=args.source,
-            backend=SandboxBackend(args.backend),
+            backend=SandboxBackend(args.backend) if args.backend else None,
             hardware=args.hardware,
             extra_args=passthrough,
             workdir=args.workdir,

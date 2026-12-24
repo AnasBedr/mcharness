@@ -26,14 +26,14 @@
 mcharness plan-arm stage2-arm-b --source synthetic --backend bwrap
 
 mcharness run-arm stage2-arm-b --source synthetic --backend subprocess -- \
-  --cases-per-window 8 --placement gate --out /tmp/jm_arm_b
+  --cases-per-window 24 --placement gate --out /tmp/jm_arm_b
 ```
 
 ---
 
 ## 3. MIT ORCD (SLURM + Apptainer Zero-Egress)
 
-- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with fallbacks to **`orcd-h200-1`** (`--preemptable`), **`brev-h100-1`**, or **`orcd-l40s-1`**.
+- **Hardware routing:** Defaults to **`orcd-h100-1`** (`mit_normal_gpu`, 1× H100 NVL 94 GB, 8 CPUs, 64G), with MIT ORCD fallbacks to **`orcd-h200-1`** (`--preemptable`) or **`orcd-l40s-1`** (credentialed datasets are restricted to MIT ORCD local open-weight servers only).
 - **MIT ORCD / IS&T cluster tips ([full guide](../mit-orcd-guide.md)):**
   - For 7B–11B checkpoints (`< 48 GB` in bf16), `--hardware orcd-l40s-1` queues significantly faster across Engaging's 212 public L40S GPUs; step up to `H200` (140 GB) only for 27B–72B activation sweeps ([ORCD Best Practices](https://orcd-docs.mit.edu/running-jobs/best-practices/)).
   - Keep requests at `6–8 CPUs/GPU` and `<= 6h` on `mit_normal_gpu`; bind Stage 1 caches from `/orcd/pool/005/$USER` and shared weights `:ro` from `/orcd/pool/006/lceli_shared` ([ORCD Filesystems](https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/)).
