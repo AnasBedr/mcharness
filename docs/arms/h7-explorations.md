@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/h7-explorations.gif" alt="Exploratory H7 mind-attribution logprobs, vulnerability strata, and Agency RSA flow on mcharness." width="860">
+</p>
+
 # Running Exploratory H7 (Mind-Attribution Logprobs, Vulnerability Strata & Agency RSA) on `mcharness`
 
 **Covers:** `h7-explorations` (Design Plan Section 6.5 — non-gating hooks piggybacking on Stage 1 Arm A, Stage 2 Arm B, and Stage 3 Arm E):

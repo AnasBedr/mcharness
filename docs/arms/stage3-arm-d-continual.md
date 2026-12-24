@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage3-arm-d-continual.gif" alt="Stage 3 Arm D continual referee, fork ledger, and prime-rl export flow on mcharness." width="860">
+</p>
+
 # Running Stage 3 Arm D (Continual Referee, Fork Ledger & `prime-rl` Export) on `mcharness`
 
 **Covers:** `stage3-arm-d` (H3 — continual referee with question tuning + LoRA weight updates, Li & Kim counterfactual fork ledger `J(update) - J(hold)`, trigger comparison against River/ADWIN & DWM online baselines, and optional `prime-rl` rollout export).

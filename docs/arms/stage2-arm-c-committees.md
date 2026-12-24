@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage2-arm-c-committees.gif" alt="Stage 2 Arm C multi-family referee committees isolated flow on mcharness." width="860">
+</p>
+
 # Running Stage 2 Arm C (Multi-Family Referee Committees) on `mcharness`
 
 **Covers:** `stage2-arm-c` (H4 — multi-family referee committees, majority/weighted vote aggregation, held-out Window 0 calibration, and cross-family disagreement as a label-free drift signal).

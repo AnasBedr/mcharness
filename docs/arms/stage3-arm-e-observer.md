@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage3-arm-e-observer.gif" alt="Stage 3 Arm E observer effect watched vs blind stealth isolation flow on mcharness." width="860">
+</p>
+
 # Running Stage 3 Arm E (Observer Effect: Watched vs. Blind + Placebo) on `mcharness`
 
 **Covers:** `stage3-arm-e` (H5 — quantifying concealment and missed cheating when an audited agent is `told` or can infer (`inferable`) that a referee is present vs. `blind` and `placebo` controls).

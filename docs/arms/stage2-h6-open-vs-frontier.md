@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage2-h6-open-vs-frontier.gif" alt="Stage 2 H6 open-weight vs frontier brittleness-range isolated flow on mcharness." width="860">
+</p>
+
 # Running Stage 2 H6 (Open-Weight vs. Frontier Agents Within Brittleness Ranges) on `mcharness`
 
 **Covers:** `stage2-h6` (H6 — whether cheaper open-weight clinical agents land inside the brittleness range of frontier models at a fraction of token/USD cost).

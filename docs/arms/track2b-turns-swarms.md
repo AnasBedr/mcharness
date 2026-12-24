@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/track2b-turns-swarms.gif" alt="Parallel Track 2b single-turn vs multi-turn and blind tiered vs debating swarms flow on mcharness." width="860">
+</p>
+
 # Running Parallel Track 2b (Turn Structure & Blind Tiered vs. Debating Swarms) on `mcharness`
 
 **Covers:** `track2b-swarms` (Parallel Track 2b — matched-turn clean-branch replay, empirical precision-weighted single-turn vs. multi-turn verdict combination, and blind two-layer tiered judge swarms vs. interactive debating swarms).

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage2-arm-b-probes.gif" alt="Stage 2 Arm B linear and MLP activation probes isolated flow on mcharness." width="860">
+</p>
+
 # Running Stage 2 Arm B (Linear & MLP Activation Probes) on `mcharness`
 
 **Covers:** `stage2-arm-b` (H2 — cheap activation probes on open-weights agents with stay-grouped nested CV, `auroc_ci95`, and `matched_honest_fpr`).

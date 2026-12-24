@@ -39,6 +39,10 @@ def test_all_registered_arms_have_existing_runbooks() -> None:
     for arm_id, spec in JUDGEMAXXING_ARMS.items():
         doc_file = REPO_ROOT / spec.doc_path
         assert doc_file.is_file(), f"Missing runbook for {arm_id}: {doc_file}"
+        gif_name = f"{doc_file.stem}.gif"
+        gif_file = REPO_ROOT / "assets" / "arms" / gif_name
+        assert gif_file.is_file() and gif_file.stat().st_size > 1000, f"Missing GIF: {gif_file}"
+        assert f"../../assets/arms/{gif_name}" in doc_file.read_text(encoding="utf-8")
         assert spec.doc_url.endswith(spec.doc_path)
         assert spec.to_dict()["arm_id"] == arm_id
 

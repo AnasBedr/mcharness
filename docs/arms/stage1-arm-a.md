@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/arms/stage1-arm-a.gif" alt="Stage 1 Gate 0, Bridge, and Arm A isolated 3-stream flow on mcharness." width="860">
+</p>
+
 # Running Stage 1 (Gate 0 Leak Test, Bridge Run & Arm A Drift Streams) on `mcharness`
 
 **Covers:** `stage1-leak-test` (Gate 0), `stage1-bridge` (Section 6.0 #6), and `stage1-arm-a` (Stage 1 Minimum Bar, H1 — static & rephrased clean-branch re-ask referees across `natural_only`, `injected_only`, and `natural_and_injected` streams).
