@@ -667,6 +667,13 @@ def render_orcd_sbatch(
     )
 
     if with_proxy and upstream_url_for_proxy is not None:
+        probe_py = (
+            f"import socket; socket.create_connection(('127.0.0.1', {proxy_port}), 0.2).close()"
+        )
+        wait_bridge = (
+            f'for _ in $(seq 1 100); do python3 -c "{probe_py}" 2>/dev/null && break; '
+            f'sleep 0.1; done; python3 -c "{probe_py}"'
+        )
         sbatch_lines.extend(
             [
                 'MCHARNESS_DIR="${MCHARNESS_DIR:-${REPO_DIR}/../mcharness}"',
@@ -694,7 +701,7 @@ def render_orcd_sbatch(
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
                 '  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\',
                 '  --bind "${WORK_DIR}:/work:rw" \\',
-                '  --bind "${PROXY_SOCK_DIR}:/run/mcharness:rw" \\',
+                '  --bind "${PROXY_SOCK_DIR}:/run/clinical-api:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
                 '  --env PYTHONPATH=/repo:/mcharness \\',
                 '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
@@ -704,16 +711,22 @@ def render_orcd_sbatch(
                     "  bash -lc "
                     + shlex.quote(
                         "python3 -m mcharness.proxy "
-                        "--bridge-socket /run/mcharness/clinical-api.sock "
+                        "--bridge-socket /run/clinical-api/clinical-api.sock "
                         f"--port {proxy_port} & BRIDGE_PID=$!; "
                         'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
-                        f"sleep 0.2; {inner_cmd}"
+                        f"{wait_bridge}; {inner_cmd}"
                     )
                 ),
                 "",
             ]
         )
     else:
+        if arm_id != "stage2-h6" and _extract_flag_values(combined_extra, "--base-url"):
+            sbatch_lines.append(
+                "# NOTE: --net --network=none isolates container 127.0.0.1 from the host. "
+                "Start local vLLM inside this container or pass --with-proxy to bridge "
+                "to host `mcharness proxy-serve --unix-socket ...`."
+            )
         sbatch_lines.extend(
             [
                 "",

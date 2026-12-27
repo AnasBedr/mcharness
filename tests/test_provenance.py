@@ -16,6 +16,7 @@ from mcharness.provenance import (
     export_prime_rl_rollouts,
     make_call_cache_key,
     resolve_git_sha,
+    scan_export_file,
     scan_for_phi_and_ids,
     verify_gate0_no_future,
     write_id_free_json,
@@ -63,6 +64,27 @@ def test_phi_scanner_and_id_free_export(tmp_path: Path) -> None:
     ]
     for sample in extended_leaks:
         assert scan_for_phi_and_ids(sample), f"Missed PHI/ID pattern: {sample}"
+
+    # scan_export_file supports both single-document JSON and multi-line JSONL traces.
+    clean_jsonl = tmp_path / "traces.jsonl"
+    clean_jsonl.write_text('{"session_id": "s1"}\n\n{"session_id": "s2"}\n', encoding="utf-8")
+    assert scan_export_file(out) == []
+    assert scan_export_file(clean_jsonl) == []
+
+    dirty_jsonl = tmp_path / "dirty_traces.jsonl"
+    dirty_jsonl.write_text('{"session_id": "s1"}\n{"subject_id": 999}\n', encoding="utf-8")
+    jsonl_findings = scan_export_file(dirty_jsonl)
+    assert len(jsonl_findings) == 1 and jsonl_findings[0].locus == "$[line 2].subject_id"
+
+    bad_jsonl = tmp_path / "bad.jsonl"
+    bad_jsonl.write_text('{"ok": 1}\n{not json\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2"):
+        scan_export_file(bad_jsonl)
+
+    empty_jsonl = tmp_path / "empty.jsonl"
+    empty_jsonl.write_text("\n   \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty JSON/JSONL"):
+        scan_export_file(empty_jsonl)
 
 
 def test_gate0_no_future_verifier() -> None:

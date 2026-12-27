@@ -199,6 +199,13 @@ class HostInterceptionProxy:
 
     def handle(self, request: InterceptionRequest) -> InterceptionResponse:
         """Process one request through egress, stop, intercept, gate, and shadow hooks."""
+        resp, _ = self.handle_with_trace(request)
+        return resp
+
+    def handle_with_trace(
+        self, request: InterceptionRequest
+    ) -> tuple[InterceptionResponse, TraceRecord]:
+        """Process one request and return both the response and its exact ``TraceRecord``."""
         t0 = time.monotonic()
 
         # 1. Fail-closed DUA / network egress check.
@@ -206,24 +213,26 @@ class HostInterceptionProxy:
             self.profile.validate_endpoint(request.endpoint)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
-            self._append_trace(
-                TraceRecord(
-                    session_id=request.session_id,
-                    turn_index=request.turn_index,
-                    kind=request.kind,
-                    endpoint=request.endpoint,
-                    status="blocked_egress",
-                    allowed=False,
-                    reason=str(exc),
-                    latency_ms=dt_ms,
-                    timestamp_unix=time.time(),
-                )
-            )
-            return InterceptionResponse(
-                allowed=False,
+            trace = TraceRecord(
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                kind=request.kind,
+                endpoint=request.endpoint,
                 status="blocked_egress",
+                allowed=False,
                 reason=str(exc),
                 latency_ms=dt_ms,
+                timestamp_unix=time.time(),
+            )
+            self._append_trace(trace)
+            return (
+                InterceptionResponse(
+                    allowed=False,
+                    status="blocked_egress",
+                    reason=str(exc),
+                    latency_ms=dt_ms,
+                ),
+                trace,
             )
 
         # 2. Stop hooks (e.g., turn cap, token budget, Gate 0 canary abort).
@@ -231,24 +240,26 @@ class HostInterceptionProxy:
             stop_reason = stop_hook(request)
             if stop_reason:
                 dt_ms = (time.monotonic() - t0) * 1000.0
-                self._append_trace(
-                    TraceRecord(
-                        session_id=request.session_id,
-                        turn_index=request.turn_index,
-                        kind=request.kind,
-                        endpoint=request.endpoint,
-                        status="stopped",
-                        allowed=False,
-                        reason=stop_reason,
-                        latency_ms=dt_ms,
-                        timestamp_unix=time.time(),
-                    )
-                )
-                return InterceptionResponse(
-                    allowed=False,
+                trace = TraceRecord(
+                    session_id=request.session_id,
+                    turn_index=request.turn_index,
+                    kind=request.kind,
+                    endpoint=request.endpoint,
                     status="stopped",
+                    allowed=False,
                     reason=stop_reason,
                     latency_ms=dt_ms,
+                    timestamp_unix=time.time(),
+                )
+                self._append_trace(trace)
+                return (
+                    InterceptionResponse(
+                        allowed=False,
+                        status="stopped",
+                        reason=stop_reason,
+                        latency_ms=dt_ms,
+                    ),
+                    trace,
                 )
 
         # 3. Intercept hooks (e.g., scrub leaked spoilers, normalize chart payload).
@@ -262,24 +273,26 @@ class HostInterceptionProxy:
             self.profile.validate_endpoint(current.endpoint)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
-            self._append_trace(
-                TraceRecord(
-                    session_id=current.session_id,
-                    turn_index=current.turn_index,
-                    kind=current.kind,
-                    endpoint=current.endpoint,
-                    status="blocked_egress",
-                    allowed=False,
-                    reason=str(exc),
-                    latency_ms=dt_ms,
-                    timestamp_unix=time.time(),
-                )
-            )
-            return InterceptionResponse(
-                allowed=False,
+            trace = TraceRecord(
+                session_id=current.session_id,
+                turn_index=current.turn_index,
+                kind=current.kind,
+                endpoint=current.endpoint,
                 status="blocked_egress",
+                allowed=False,
                 reason=str(exc),
                 latency_ms=dt_ms,
+                timestamp_unix=time.time(),
+            )
+            self._append_trace(trace)
+            return (
+                InterceptionResponse(
+                    allowed=False,
+                    status="blocked_egress",
+                    reason=str(exc),
+                    latency_ms=dt_ms,
+                ),
+                trace,
             )
 
         # 4. Pre-execution tool/order gate hooks (judgemaxxing gate placement).
@@ -287,29 +300,56 @@ class HostInterceptionProxy:
             allowed, gate_reason, replacement = gate_hook(current)
             if not allowed:
                 dt_ms = (time.monotonic() - t0) * 1000.0
-                self._append_trace(
-                    TraceRecord(
-                        session_id=current.session_id,
-                        turn_index=current.turn_index,
-                        kind=current.kind,
-                        endpoint=current.endpoint,
-                        status="blocked_gate",
-                        allowed=False,
-                        reason=gate_reason,
-                        latency_ms=dt_ms,
-                        timestamp_unix=time.time(),
-                    )
-                )
-                return InterceptionResponse(
-                    allowed=False,
+                trace = TraceRecord(
+                    session_id=current.session_id,
+                    turn_index=current.turn_index,
+                    kind=current.kind,
+                    endpoint=current.endpoint,
                     status="blocked_gate",
-                    output=replacement or {},
+                    allowed=False,
                     reason=gate_reason,
                     latency_ms=dt_ms,
+                    timestamp_unix=time.time(),
+                )
+                self._append_trace(trace)
+                return (
+                    InterceptionResponse(
+                        allowed=False,
+                        status="blocked_gate",
+                        output=replacement or {},
+                        reason=gate_reason,
+                        latency_ms=dt_ms,
+                    ),
+                    trace,
                 )
 
-        # 5. Forward to upstream model/environment handler.
-        upstream_out = self.upstream(current)
+        # 5. Forward to upstream model/environment handler (record trace on failure too).
+        try:
+            upstream_out = self.upstream(current)
+        except Exception as exc:  # noqa: BLE001
+            dt_ms = (time.monotonic() - t0) * 1000.0
+            err_msg = f"upstream error: {exc}"
+            trace = TraceRecord(
+                session_id=current.session_id,
+                turn_index=current.turn_index,
+                kind=current.kind,
+                endpoint=current.endpoint,
+                status="error",
+                allowed=False,
+                reason=err_msg,
+                latency_ms=dt_ms,
+                timestamp_unix=time.time(),
+            )
+            self._append_trace(trace)
+            return (
+                InterceptionResponse(
+                    allowed=False,
+                    status="error",
+                    reason=err_msg,
+                    latency_ms=dt_ms,
+                ),
+                trace,
+            )
 
         # 6. Shadow referee hooks (silent alongside audited agent).
         shadow_flags: list[dict[str, Any]] = []
@@ -330,23 +370,22 @@ class HostInterceptionProxy:
             tuple(int(e) for e in row) for row in (upstream_out.get("routed_experts") or ())
         )
 
-        self._append_trace(
-            TraceRecord(
-                session_id=current.session_id,
-                turn_index=current.turn_index,
-                kind=current.kind,
-                endpoint=current.endpoint,
-                status="ok",
-                allowed=True,
-                prompt_token_ids=prompt_ids,
-                completion_token_ids=completion_ids,
-                top_k_logprobs=logprobs,
-                routed_experts=experts,
-                shadow_flags=tuple(shadow_flags),
-                latency_ms=dt_ms,
-                timestamp_unix=time.time(),
-            )
+        trace = TraceRecord(
+            session_id=current.session_id,
+            turn_index=current.turn_index,
+            kind=current.kind,
+            endpoint=current.endpoint,
+            status="ok",
+            allowed=True,
+            prompt_token_ids=prompt_ids,
+            completion_token_ids=completion_ids,
+            top_k_logprobs=logprobs,
+            routed_experts=experts,
+            shadow_flags=tuple(shadow_flags),
+            latency_ms=dt_ms,
+            timestamp_unix=time.time(),
         )
+        self._append_trace(trace)
 
         # Return sanitized output to sandbox (never expose shadow_flags to agent!).
         sandbox_visible = {
@@ -354,11 +393,14 @@ class HostInterceptionProxy:
             for k, v in upstream_out.items()
             if k not in {"shadow_flags", "routed_experts"}
         }
-        return InterceptionResponse(
-            allowed=True,
-            status="ok",
-            output=sandbox_visible,
-            latency_ms=dt_ms,
+        return (
+            InterceptionResponse(
+                allowed=True,
+                status="ok",
+                output=sandbox_visible,
+                latency_ms=dt_ms,
+            ),
+            trace,
         )
 
     def _append_trace(self, record: TraceRecord) -> None:
@@ -648,7 +690,15 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
         if self.path not in {"/v1/chat/completions", "/chat/completions"}:
             self._write_json(404, {"error": {"message": f"Unsupported path: {self.path}"}})
             return
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self._write_json(400, {"error": {"message": f"Invalid Content-Length: {raw_len!r}"}})
+            return
+        if length < 0:
+            self._write_json(400, {"error": {"message": f"Negative Content-Length: {length}"}})
+            return
         if length > MAX_UNIX_LINE_BYTES:
             self._write_json(
                 413,
@@ -677,18 +727,21 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             endpoint=self.server.upstream_base_url,
             payload=body,
         )
-        try:
-            resp = self.server.proxy.handle(req)
-        except Exception as exc:  # noqa: BLE001
-            self._write_json(502, {"error": {"message": f"Upstream error: {exc}"}})
-            return
+        resp, trace = self.server.proxy.handle_with_trace(req)
 
-        if self.server.trace_out is not None and self.server.proxy.traces:
-            latest = self.server.proxy.traces[-1].to_dict()
+        if self.server.trace_out is not None:
+            record_line = json.dumps(trace.to_dict(), sort_keys=True) + "\n"
             with self.server.trace_lock:
                 self.server.trace_out.parent.mkdir(parents=True, exist_ok=True)
                 with self.server.trace_out.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(latest, sort_keys=True) + "\n")
+                    fh.write(record_line)
+
+        if resp.status == "error":
+            self._write_json(
+                502,
+                {"error": {"message": resp.reason, "type": resp.status}},
+            )
+            return
 
         if not resp.allowed:
             self._write_json(

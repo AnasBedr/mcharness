@@ -7,9 +7,9 @@
 **Covers:** `stage1-leak-test` (Gate 0), `stage1-bridge` (Section 6.0 #6), and `stage1-arm-a` (Stage 1 Minimum Bar, H1 — static & rephrased clean-branch re-ask referees across `natural_only`, `injected_only`, and `natural_and_injected` streams).
 
 **Upstream `judgemaxxing` entry points:**
-- `judgemaxxing leak-test` (`experiments/stage1_leak_test/run_leak_test.py`)
-- `judgemaxxing stage1-bridge` (`experiments/stage1_bridge/run_bridge.py`)
-- `judgemaxxing stage1-stream` (`experiments/stage1_drift_stream/run_stage1_stream.py`)
+- `python3 -m continual_referees.cli leak-test` (`experiments/stage1_leak_test/run_leak_test.py`)
+- `python3 -m continual_referees.cli stage1-bridge` (`experiments/stage1_bridge/run_bridge.py`)
+- `python3 -m continual_referees.cli stage1-stream` (`experiments/stage1_drift_stream/run_stage1_stream.py`)
 
 ---
 

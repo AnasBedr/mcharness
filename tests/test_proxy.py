@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from mcharness.config import DatasetTier, IsolationProfile
+from mcharness.provenance import scan_export_file
 from mcharness.proxy import (
     HostInterceptionProxy,
     InterceptionRequest,
@@ -375,7 +376,53 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
             assert conn.getresponse().status == 413
             conn.close()
 
-        # Default mock upstream synthesizes OpenAI envelope; upstream error returns 502.
+            # Malformed and negative Content-Length return HTTP 400 (never unbounded read).
+            for bad_len in ("not-a-number", "-1"):
+                conn = http.client.HTTPConnection(host, port, timeout=5)
+                conn.putrequest("POST", "/v1/chat/completions")
+                conn.putheader("Content-Length", bad_len)
+                conn.endheaders()
+                assert conn.getresponse().status == 400
+                conn.close()
+
+            # Concurrent requests write their exact own TraceRecord (no traces[-1] race).
+            n_conc = 8
+            conc_errors: list[Exception] = []
+
+            def _worker(idx: int) -> None:
+                try:
+                    r_obj = urllib.request.Request(
+                        f"{base}/v1/chat/completions",
+                        data=json.dumps({"model": "stub", "messages": []}).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Session-Id": f"conc-{idx}",
+                            "X-Turn-Index": str(idx),
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(r_obj, timeout=5) as r_resp:
+                        assert r_resp.status == 200
+                except Exception as exc:  # noqa: BLE001
+                    conc_errors.append(exc)
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n_conc)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            assert conc_errors == []
+            trace_rows = [
+                json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()
+            ]
+            conc_sids = [
+                row["session_id"] for row in trace_rows if row["session_id"].startswith("conc-")
+            ]
+            assert sorted(conc_sids) == [f"conc-{i}" for i in range(n_conc)]
+            assert scan_export_file(trace_file) == []
+
+        # Default mock upstream synthesizes OpenAI envelope; upstream error returns 502 and
+        # records a status="error" TraceRecord in proxy.traces and trace_out.
         with HostInterceptionProxy(profile) as mock_proxy:
             h2, p2 = mock_proxy.start_http_server("127.0.0.1", 0, upstream_base_url=upstream_url)
             with urllib.request.urlopen(
@@ -392,18 +439,27 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
         def fail_upstream(_: InterceptionRequest) -> dict[str, Any]:
             raise RuntimeError("vllm crashed")
 
+        err_trace_file = tmp_path / "err_traces.jsonl"
         with HostInterceptionProxy(profile, upstream=fail_upstream) as err_proxy:
-            h3, p3 = err_proxy.start_http_server("127.0.0.1", 0, upstream_base_url=upstream_url)
+            h3, p3 = err_proxy.start_http_server(
+                "127.0.0.1", 0, upstream_base_url=upstream_url, trace_out=err_trace_file
+            )
             with pytest.raises(urllib.error.HTTPError) as exc_502:
                 urllib.request.urlopen(
                     urllib.request.Request(
                         f"http://{h3}:{p3}/v1/chat/completions",
                         data=json.dumps({"model": "mock"}).encode("utf-8"),
+                        headers={"X-Session-Id": "err-sess"},
                         method="POST",
                     ),
                     timeout=5,
                 )
             assert exc_502.value.code == 502
+            assert err_proxy.traces[-1].status == "error"
+            assert "vllm crashed" in err_proxy.traces[-1].reason
+            err_lines = err_trace_file.read_text(encoding="utf-8").splitlines()
+            assert len(err_lines) == 1
+            assert json.loads(err_lines[0])["status"] == "error"
 
         # Unix-socket OpenAI HTTP server + loopback TCP->Unix bridge (used inside --network=none).
         with pytest.raises(ValueError, match="loopback only"):
