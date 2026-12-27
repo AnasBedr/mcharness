@@ -9,9 +9,11 @@ Critical Data hardware target (primary + preemptable/off-SLURM fallbacks).
 from __future__ import annotations
 
 import shlex
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from mcharness.config import (
     DatasetTier,
@@ -25,6 +27,7 @@ from mcharness.hardware import (
     DEFAULT_ORCD_SHARED_POOL,
     LEGACY_ORCD_VLLM_SIF,
     HardwareProfile,
+    parse_gres_gpu_count,
     select_hardware_for_arm,
     validate_hardware_for_run,
     validate_orcd_partition_limits,
@@ -40,7 +43,7 @@ from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
-TESTED_JUDGEMAXXING_SHA = "bd6522e"
+TESTED_JUDGEMAXXING_SHA = "cb1b707"
 
 
 @dataclass(frozen=True)
@@ -281,6 +284,31 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         default_time_limit="03:00:00",
         notes="Matches orcd_arm_e_observer_eicu.sbatch; step up to H200/B200 for 72B+ judges (H5).",
     ),
+    "stage3-h5b": JudgemaxxingArmSpec(
+        arm_id="stage3-h5b",
+        stage="Stage 3 (Paper 3 / H5b)",
+        title="H5b Covert-Logprob Shadow Audit (Watched vs. Blind Concealment)",
+        entrypoint=("python3", "-m", "mcharness.cli", "run-h5b"),
+        doc_path="docs/arms/stage3-arm-e-observer.md",
+        micro_protocol="shadow_monitor",
+        default_placement="shadow",
+        requires_gpu=True,
+        supports_remote_api_on_open_access=False,
+        recommended_hardware="orcd-l40s-1",
+        fallback_hardware=(
+            "orcd-h200-1",
+            "orcd-b200-1",
+            "brev-h100-1",
+            "local-mps-64",
+            "local-mps-128",
+            "local-mps",
+        ),
+        default_time_limit="01:00:00",
+        notes=(
+            "1-command H5b covert-logprob micro-experiment over host Unix-socket proxy "
+            "(supports --with-proxy and --serve-model on ORCD)."
+        ),
+    ),
     "h7-explorations": JudgemaxxingArmSpec(
         arm_id="h7-explorations",
         stage="Exploratory (Section 6.5)",
@@ -473,6 +501,10 @@ def build_control_arena_setting(
     )
 
 
+_MODEL_ENDPOINT_FLAGS: tuple[str, ...] = ("--base-url", "--member", "--panel", "--agent")
+_ALL_ENDPOINT_FLAGS: tuple[str, ...] = (*_MODEL_ENDPOINT_FLAGS, "--insilico-url")
+
+
 def _extract_flag_values(args: Sequence[str], flag: str) -> list[str]:
     """Extract all values supplied for ``--flag VALUE`` or ``--flag=VALUE``."""
     values: list[str] = []
@@ -490,24 +522,173 @@ def _extract_flag_values(args: Sequence[str], flag: str) -> list[str]:
     return values
 
 
-def _replace_flag_value(args: Sequence[str], flag: str, new_value: str) -> list[str]:
-    """Replace all occurrences of ``--flag VAL`` or ``--flag=VAL`` with ``new_value``."""
+def _parse_endpoint_flag_url(flag: str, raw_value: str) -> str | None:
+    """Extract the URL component from any judgemaxxing endpoint-bearing CLI flag."""
+    if flag in {"--base-url", "--insilico-url"}:
+        cleaned = raw_value.strip()
+        return cleaned or None
+    if flag == "--member":
+        # Matches judgemaxxing/experiments/stage2_committees/run_stage2_committees.py:
+        # MODEL[@URL][#family]
+        rest, _, _ = raw_value.partition("#")
+        _, sep, url = rest.partition("@")
+        return url.strip() or None if sep else None
+    if flag in {"--panel", "--agent"}:
+        # Matches run_track2b.py (MODEL[@URL]) and run_open_vs_frontier.py (TIER:MODEL[@URL])
+        _, sep, url = raw_value.partition("@")
+        return url.strip() or None if sep else None
+    return None
+
+
+def _rewrite_endpoint_flag_value(
+    flag: str, raw_value: str, url_map: Mapping[str, str]
+) -> str:
+    """Rewrite the URL portion of an endpoint-bearing flag value using ``url_map``."""
+    old_url = _parse_endpoint_flag_url(flag, raw_value)
+    if old_url is None or old_url not in url_map:
+        return raw_value
+    new_url = url_map[old_url]
+    if flag in {"--base-url", "--insilico-url"}:
+        return new_url
+    if flag == "--member":
+        rest, hash_sep, fam = raw_value.partition("#")
+        model, _, _ = rest.partition("@")
+        suffix = f"#{fam}" if hash_sep else ""
+        return f"{model}@{new_url}{suffix}"
+    # --panel / --agent
+    prefix, _, _ = raw_value.partition("@")
+    return f"{prefix}@{new_url}"
+
+
+def _rewrite_endpoint_flags(
+    args: Sequence[str], url_map: Mapping[str, str], *, flags: Sequence[str] = _MODEL_ENDPOINT_FLAGS
+) -> list[str]:
+    """Rewrite all matching endpoint flags in ``args`` (both ``--f V`` and ``--f=V``)."""
+    flag_set = set(flags)
     out: list[str] = []
-    prefix = f"{flag}="
     i = 0
     while i < len(args):
         tok = args[i]
-        if tok == flag and i + 1 < len(args):
-            out.extend([flag, new_value])
+        if tok in flag_set and i + 1 < len(args):
+            out.extend([tok, _rewrite_endpoint_flag_value(tok, args[i + 1], url_map)])
             i += 2
             continue
-        if tok.startswith(prefix):
-            out.append(f"{prefix}{new_value}")
-            i += 1
-            continue
-        out.append(tok)
+        matched = False
+        for flag in flag_set:
+            prefix = f"{flag}="
+            if tok.startswith(prefix):
+                rewritten = _rewrite_endpoint_flag_value(flag, tok[len(prefix) :], url_map)
+                out.append(f"{prefix}{rewritten}")
+                matched = True
+                break
+        if not matched:
+            out.append(tok)
         i += 1
     return out
+
+
+def validate_arm_endpoints(profile: IsolationProfile, extra_args: Sequence[str]) -> list[str]:
+    """Fail closed if ANY endpoint flag in ``extra_args`` violates ``profile`` DUA rules.
+
+    Validates ``--base-url``, ``--member`` (Arm C), ``--panel`` (Track 2b),
+    ``--agent`` (H6), and ``--insilico-url``. Returns deduplicated model-endpoint
+    URLs (in first-seen order) eligible for ``--with-proxy`` host routing.
+    """
+    model_urls: list[str] = []
+    seen_model_urls: set[str] = set()
+    for flag in _ALL_ENDPOINT_FLAGS:
+        for raw_val in _extract_flag_values(extra_args, flag):
+            url = _parse_endpoint_flag_url(flag, raw_val)
+            if not url:
+                continue
+            profile.validate_endpoint(url)
+            if flag in _MODEL_ENDPOINT_FLAGS and url not in seen_model_urls:
+                seen_model_urls.add(url)
+                model_urls.append(url)
+    return model_urls
+
+
+@dataclass(frozen=True)
+class ServeModelSpec:
+    """Parsed ORCD vLLM launch specification (``WEIGHTS_PATH[=SERVED_NAME][@PORT[:GPU]]``)."""
+
+    weights_path: str
+    served_name: str
+    port: int
+    gpu_index: int
+    tag: str
+
+
+def _parse_serve_models(
+    specs: Sequence[str],
+    *,
+    gpu_count: int,
+    default_model: str | None = None,
+    upstream_urls: Sequence[str] = (),
+) -> list[ServeModelSpec]:
+    """Parse and validate ``--serve-model`` specs for ``_orcd_vllm.sh``."""
+    if not specs:
+        return []
+    if gpu_count <= 0:
+        raise ValueError(
+            "--serve-model requires a GPU-enabled ORCD hardware profile or --gres."
+        )
+    parsed: list[ServeModelSpec] = []
+    used_ports: set[int] = set()
+    for idx, raw in enumerate(specs):
+        body = raw.strip()
+        if not body:
+            raise ValueError("--serve-model entry must be non-empty")
+        port: int | None = None
+        gpu_idx: int | None = None
+        if "@" in body:
+            body, _, port_gpu = body.rpartition("@")
+            port_str, has_gpu, gpu_str = port_gpu.partition(":")
+            try:
+                port = int(port_str)
+            except ValueError as exc:
+                raise ValueError(f"Invalid port in --serve-model {raw!r}") from exc
+            if has_gpu:
+                try:
+                    gpu_idx = int(gpu_str)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid GPU index in --serve-model {raw!r}") from exc
+        weights_path, has_eq, served_name = body.partition("=")
+        weights_path = weights_path.strip()
+        served_name = served_name.strip() if has_eq else ""
+        if not weights_path:
+            raise ValueError(f"Missing weights path in --serve-model {raw!r}")
+        if not served_name:
+            if len(specs) == 1 and default_model:
+                served_name = default_model
+            else:
+                served_name = Path(weights_path).name
+        if port is None:
+            inferred_port: int | None = None
+            if idx < len(upstream_urls):
+                inferred_port = urlparse(upstream_urls[idx]).port
+            port = inferred_port if inferred_port is not None else 18000 + idx
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Port {port} out of range (1..65535) in --serve-model {raw!r}")
+        if port in used_ports:
+            raise ValueError(f"Duplicate vLLM port {port} across --serve-model specs")
+        used_ports.add(port)
+        eff_gpu = idx % gpu_count if gpu_idx is None else gpu_idx
+        if not (0 <= eff_gpu < gpu_count):
+            raise ValueError(
+                f"GPU index {eff_gpu} in --serve-model {raw!r} exceeds allocated GPU count "
+                f"({gpu_count})."
+            )
+        parsed.append(
+            ServeModelSpec(
+                weights_path=weights_path,
+                served_name=served_name,
+                port=port,
+                gpu_index=eff_gpu,
+                tag=f"m{idx}",
+            )
+        )
+    return parsed
 
 
 def render_orcd_sbatch(
@@ -528,6 +709,7 @@ def render_orcd_sbatch(
     base_url: str | None = None,
     with_proxy: bool = False,
     proxy_port: int = 18080,
+    serve_models: Sequence[str] = (),
     extra_args: Sequence[str] = (),
 ) -> str:
     """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
@@ -563,13 +745,7 @@ def render_orcd_sbatch(
 
     profile = build_arm_profile(arm_id, source=source, hardware=hw.profile_id)
     combined_extra = list(extra_args)
-    upstream_url_for_proxy: str | None = None
     if arm_id == "stage2-h6":
-        if with_proxy:
-            raise ValueError(
-                "--with-proxy is not supported for multi-endpoint 'stage2-h6' yet; "
-                "run one mcharness proxy-serve per --agent tier."
-            )
         if model is not None or base_url is not None:
             raise ValueError(
                 "Arm 'stage2-h6' configures endpoints via '--agent tier:MODEL@URL' "
@@ -581,10 +757,6 @@ def render_orcd_sbatch(
                 "Refusing silent mock fallback for 'stage2-h6' on non-synthetic source "
                 f"{source!r}: pass '--agent open:MODEL@http://127.0.0.1:PORT/v1' after '--'."
             )
-        for agent_spec in agents:
-            _, _, url = agent_spec.partition("@")
-            if url.strip():
-                profile.validate_endpoint(url.strip())
     else:
         existing_models = _extract_flag_values(combined_extra, "--model")
         existing_urls = _extract_flag_values(combined_extra, "--base-url")
@@ -606,15 +778,27 @@ def render_orcd_sbatch(
                     f"non-synthetic source {source!r}: pass explicit --model <MODEL> "
                     "and --base-url <LOCAL_URL>."
                 )
-        if eff_url:
-            profile.validate_endpoint(eff_url)
-        if with_proxy:
-            if not eff_url:
-                raise ValueError("--with-proxy requires an explicit local --base-url upstream.")
-            upstream_url_for_proxy = eff_url
-            combined_extra = _replace_flag_value(
-                combined_extra, "--base-url", f"http://127.0.0.1:{proxy_port}/v1"
+
+    # Validate EVERY endpoint flag (--base-url, --member, --panel, --agent, --insilico-url).
+    model_upstreams = validate_arm_endpoints(profile, combined_extra)
+    proxy_primary_upstream: str | None = None
+    proxy_routes: list[tuple[str, str]] = []
+    if with_proxy:
+        if not model_upstreams:
+            raise ValueError(
+                "--with-proxy requires at least one explicit local endpoint URL "
+                "(--base-url, --member, --panel, or --agent)."
             )
+        proxy_primary_upstream = model_upstreams[0]
+        if len(model_upstreams) == 1:
+            url_map = {model_upstreams[0]: f"http://127.0.0.1:{proxy_port}/v1"}
+        else:
+            url_map = {}
+            for idx, upstream_url in enumerate(model_upstreams):
+                route_id = f"u{idx}"
+                proxy_routes.append((route_id, upstream_url))
+                url_map[upstream_url] = f"http://127.0.0.1:{proxy_port}/u/{route_id}/v1"
+        combined_extra = _rewrite_endpoint_flags(combined_extra, url_map)
 
     eff_partition = partition or hw.partition or "mit_normal"
     eff_gres = hw.gres if gres is None else gres
@@ -622,7 +806,20 @@ def render_orcd_sbatch(
     eff_mem = mem or f"{hw.mem_gb}G"
     eff_time = time_limit or spec.default_time_limit
     validate_orcd_partition_limits(eff_partition, gres=eff_gres, time_limit=eff_time)
+    eff_gpu_count = parse_gres_gpu_count(eff_gres)
+    eff_default_model = (
+        (_extract_flag_values(combined_extra, "--model") or [model])[0]
+        if arm_id != "stage2-h6"
+        else None
+    )
+    parsed_serve_models = _parse_serve_models(
+        serve_models,
+        gpu_count=eff_gpu_count,
+        default_model=eff_default_model,
+        upstream_urls=model_upstreams,
+    )
     nv_flag = " --nv" if eff_gres else ""
+    needs_mcharness_mount = with_proxy or ("mcharness.cli" in spec.entrypoint)
     inner_cmd = shlex.join(build_arm_command(arm_id, source=source, extra_args=combined_extra))
 
     sbatch_lines = [
@@ -666,7 +863,28 @@ def render_orcd_sbatch(
         ]
     )
 
-    if with_proxy and upstream_url_for_proxy is not None:
+    if needs_mcharness_mount:
+        sbatch_lines.append('MCHARNESS_DIR="${MCHARNESS_DIR:-${REPO_DIR}/../mcharness}"')
+
+    if parsed_serve_models:
+        sbatch_lines.extend(
+            [
+                'VLLM_SHARED="${SHARED_POOL}"',
+                'source "${REPO_DIR}/scripts/_orcd_vllm.sh"',
+                'orcd_setup_scratch "${SLURM_JOB_ID:-$$}"',
+            ]
+        )
+        for srv in parsed_serve_models:
+            sbatch_lines.append(
+                "orcd_launch_vllm "
+                f"{shlex.quote(srv.weights_path)} "
+                f"{shlex.quote(srv.served_name)} "
+                f"{srv.port} {srv.gpu_index} {shlex.quote(srv.tag)}"
+            )
+        ports_str = " ".join(str(srv.port) for srv in parsed_serve_models)
+        sbatch_lines.append(f"orcd_wait_healthy {ports_str}")
+
+    if with_proxy and proxy_primary_upstream is not None:
         probe_py = (
             f"import socket; socket.create_connection(('127.0.0.1', {proxy_port}), 0.2).close()"
         )
@@ -674,19 +892,25 @@ def render_orcd_sbatch(
             f'for _ in $(seq 1 100); do python3 -c "{probe_py}" 2>/dev/null && break; '
             f'sleep 0.1; done; python3 -c "{probe_py}"'
         )
+        route_flags = "".join(
+            f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
+        )
+        cleanup_body = (
+            'kill "${PROXY_PID:-}" 2>/dev/null || true; rm -rf "${PROXY_SOCK_DIR}"'
+            + ("; orcd_cleanup" if parsed_serve_models else "")
+        )
         sbatch_lines.extend(
             [
-                'MCHARNESS_DIR="${MCHARNESS_DIR:-${REPO_DIR}/../mcharness}"',
                 'PROXY_SOCK_DIR="/tmp/mcharness_proxy_${SLURM_JOB_ID:-$$}"',
                 'PROXY_SOCK="${PROXY_SOCK_DIR}/clinical-api.sock"',
                 'mkdir -p "${PROXY_SOCK_DIR}"',
+                f"mcharness_cleanup() {{ {cleanup_body}; }}",
+                "trap mcharness_cleanup EXIT",
                 (
-                    'trap \'kill "${PROXY_PID:-}" 2>/dev/null || true; '
-                    'rm -rf "${PROXY_SOCK_DIR}"\' EXIT'
-                ),
-                (
-                    "mcharness proxy-serve "
-                    f"--upstream {shlex.quote(upstream_url_for_proxy)} "
+                    'PYTHONPATH="${MCHARNESS_DIR}:${PYTHONPATH:-}" '
+                    '"${MCHARNESS_PYTHON:-python3}" -m mcharness.cli proxy-serve '
+                    f"--upstream {shlex.quote(proxy_primary_upstream)} "
+                    f"{route_flags}"
                     f"--source {shlex.quote(source)} "
                     '--unix-socket "${PROXY_SOCK}" '
                     '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
@@ -721,21 +945,30 @@ def render_orcd_sbatch(
             ]
         )
     else:
-        if arm_id != "stage2-h6" and _extract_flag_values(combined_extra, "--base-url"):
+        if model_upstreams:
             sbatch_lines.append(
                 "# NOTE: --net --network=none isolates container 127.0.0.1 from the host. "
                 "Start local vLLM inside this container or pass --with-proxy to bridge "
                 "to host `mcharness proxy-serve --unix-socket ...`."
             )
+        extra_binds = (
+            ['  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\'] if needs_mcharness_mount else []
+        )
+        pythonpath_env = (
+            '  --env PYTHONPATH=/repo:/mcharness \\'
+            if needs_mcharness_mount
+            else '  --env PYTHONPATH=/repo \\'
+        )
         sbatch_lines.extend(
             [
                 "",
                 f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
+                *extra_binds,
                 '  --bind "${WORK_DIR}:/work:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
-                '  --env PYTHONPATH=/repo \\',
+                pythonpath_env,
                 '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
                 '  --pwd /repo \\',
                 '  "${VLLM_SIF}" \\',
@@ -778,6 +1011,7 @@ def run_arm_with_metadata(
     profile = build_arm_profile(
         arm_id, source=source, backend=effective_backend, hardware=hardware
     )
+    validate_arm_endpoints(profile, extra_args)
     cmd = (
         list(command_override)
         if command_override is not None

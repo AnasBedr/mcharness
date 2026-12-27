@@ -29,6 +29,9 @@ Issues = "https://github.com/criticaldata/mcharness/issues"
 [project.scripts]
 mcharness = "mcharness.cli:main"
 
+[project.entry-points.inspect_ai]
+mcharness = "mcharness.inspect_bridge"
+
 [tool.setuptools.packages.find]
 include = ["mcharness*"]
 

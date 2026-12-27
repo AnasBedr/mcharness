@@ -13,19 +13,22 @@ mounted Unix domain socket (or local loopback endpoint). Outside the sandbox,
 from __future__ import annotations
 
 import json
+import re
 import socket
 import socketserver
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 from mcharness.config import IsolationProfile
+
+_ROUTE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 @dataclass(frozen=True)
@@ -99,11 +102,36 @@ def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
     return result
 
 
+def _fetch_openai_models(
+    upstream_base_url: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Forward ``GET /v1/models`` to an OpenAI-compatible upstream (e.g. vLLM)."""
+    base = upstream_base_url.strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        return {"object": "list", "data": []}
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")]
+    target_url = base if base.endswith("/models") else f"{base}/models"
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    http_req = urllib.request.Request(target_url, headers=headers, method="GET")
+    with urllib.request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310
+        parsed = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("Upstream /models response must be a JSON object")
+    return parsed
+
+
 def make_openai_http_upstream(
     upstream_base_url: str,
     *,
     api_key: str | None = None,
     inject_top_logprobs: int | None = 5,
+    inject_return_token_ids: bool = False,
     timeout: float = 120.0,
 ) -> UpstreamHandler:
     """Build an ``UpstreamHandler`` forwarding to an OpenAI-compatible HTTP server."""
@@ -115,9 +143,12 @@ def make_openai_http_upstream(
     def _forward(req: InterceptionRequest) -> dict[str, Any]:
         body = dict(req.payload)
         caller_requested_logprobs = bool(body.get("logprobs"))
+        caller_requested_token_ids = bool(body.get("return_token_ids"))
         if inject_top_logprobs and inject_top_logprobs > 0:
             body.setdefault("logprobs", True)
             body.setdefault("top_logprobs", int(inject_top_logprobs))
+        if inject_return_token_ids:
+            body.setdefault("return_token_ids", True)
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -131,20 +162,44 @@ def make_openai_http_upstream(
             parsed = json.loads(resp.read().decode("utf-8"))
         choices = parsed.get("choices") or []
         text = ""
+        completion_token_ids: list[int] = []
+        routed_experts: list[list[int]] = []
         if choices and isinstance(choices[0], dict):
             msg = choices[0].get("message") or {}
             text = str(msg.get("content") or "")
+            raw_comp_ids = (
+                choices[0].get("token_ids") or choices[0].get("completion_token_ids") or []
+            )
+            if isinstance(raw_comp_ids, list):
+                completion_token_ids = [int(t) for t in raw_comp_ids]
+            raw_experts = choices[0].get("routed_experts")
+            if isinstance(raw_experts, list):
+                routed_experts = [[int(e) for e in row] for row in raw_experts]
+        raw_prompt_ids = parsed.get("prompt_token_ids") or []
+        prompt_token_ids = (
+            [int(t) for t in raw_prompt_ids] if isinstance(raw_prompt_ids, list) else []
+        )
+        if not routed_experts and isinstance(parsed.get("routed_experts"), list):
+            routed_experts = [[int(e) for e in row] for row in parsed["routed_experts"]]
         extracted_lps = _extract_openai_logprobs(parsed)
         sanitized_raw = json.loads(json.dumps(parsed))
-        if (
-            not caller_requested_logprobs
-            and sanitized_raw.get("choices")
-            and isinstance(sanitized_raw["choices"][0], dict)
-        ):
-            sanitized_raw["choices"][0].pop("logprobs", None)
+        sanitized_raw.pop("routed_experts", None)
+        if not caller_requested_token_ids:
+            sanitized_raw.pop("prompt_token_ids", None)
+        if sanitized_raw.get("choices") and isinstance(sanitized_raw["choices"][0], dict):
+            ch0 = sanitized_raw["choices"][0]
+            ch0.pop("routed_experts", None)
+            if not caller_requested_logprobs:
+                ch0.pop("logprobs", None)
+            if not caller_requested_token_ids:
+                ch0.pop("token_ids", None)
+                ch0.pop("completion_token_ids", None)
         return {
             "text": text,
+            "prompt_token_ids": prompt_token_ids,
+            "completion_token_ids": completion_token_ids,
             "top_k_logprobs": extracted_lps,
+            "routed_experts": routed_experts,
             "raw_response": sanitized_raw,
         }
 
@@ -203,7 +258,10 @@ class HostInterceptionProxy:
         return resp
 
     def handle_with_trace(
-        self, request: InterceptionRequest
+        self,
+        request: InterceptionRequest,
+        *,
+        upstream_override: UpstreamHandler | None = None,
     ) -> tuple[InterceptionResponse, TraceRecord]:
         """Process one request and return both the response and its exact ``TraceRecord``."""
         t0 = time.monotonic()
@@ -324,8 +382,9 @@ class HostInterceptionProxy:
                 )
 
         # 5. Forward to upstream model/environment handler (record trace on failure too).
+        active_upstream = upstream_override or self.upstream
         try:
-            upstream_out = self.upstream(current)
+            upstream_out = active_upstream(current)
         except Exception as exc:  # noqa: BLE001
             dt_ms = (time.monotonic() - t0) * 1000.0
             err_msg = f"upstream error: {exc}"
@@ -436,6 +495,37 @@ class HostInterceptionProxy:
             self._socket_path.unlink()
             self._socket_path = None
 
+    def _prepare_routes(
+        self,
+        routes: Mapping[str, str] | None,
+        route_upstreams: Mapping[str, UpstreamHandler] | None,
+        *,
+        api_key: str | None = None,
+        inject_top_logprobs: int | None = 5,
+        inject_return_token_ids: bool = False,
+    ) -> tuple[dict[str, str], dict[str, UpstreamHandler]]:
+        """Validate named multi-upstream routes fail-closed and build handlers."""
+        validated_routes: dict[str, str] = {}
+        handlers: dict[str, UpstreamHandler] = {}
+        explicit = dict(route_upstreams or {})
+        for name, url in (routes or {}).items():
+            if not _ROUTE_NAME_RE.match(name):
+                raise ValueError(
+                    f"Invalid proxy route name {name!r}; expected [A-Za-z0-9_-]+"
+                )
+            self.profile.validate_endpoint(url)
+            validated_routes[name] = url
+            if name in explicit:
+                handlers[name] = explicit[name]
+            else:
+                handlers[name] = make_openai_http_upstream(
+                    url,
+                    api_key=api_key,
+                    inject_top_logprobs=inject_top_logprobs,
+                    inject_return_token_ids=inject_return_token_ids,
+                )
+        return validated_routes, handlers
+
     def start_http_server(
         self,
         host: str = "127.0.0.1",
@@ -443,6 +533,11 @@ class HostInterceptionProxy:
         *,
         upstream_base_url: str = "http://127.0.0.1:18000/v1",
         trace_out: str | Path | None = None,
+        routes: Mapping[str, str] | None = None,
+        route_upstreams: Mapping[str, UpstreamHandler] | None = None,
+        api_key: str | None = None,
+        inject_top_logprobs: int | None = 5,
+        inject_return_token_ids: bool = False,
     ) -> tuple[str, int]:
         """Start a loopback-only OpenAI-compatible HTTP proxy outside the sandbox."""
         if host not in {"127.0.0.1", "localhost", "::1"}:
@@ -450,12 +545,22 @@ class HostInterceptionProxy:
                 f"HTTP interception proxy must bind to loopback only, got {host!r}"
             )
         self.profile.validate_endpoint(upstream_base_url)
+        validated_routes, handlers = self._prepare_routes(
+            routes,
+            route_upstreams,
+            api_key=api_key,
+            inject_top_logprobs=inject_top_logprobs,
+            inject_return_token_ids=inject_return_token_ids,
+        )
         server = _ThreadedOpenAIHttpServer(
             (host, port),
             _OpenAIHttpHandler,
             proxy=self,
             upstream_base_url=upstream_base_url,
             trace_out=Path(trace_out) if trace_out is not None else None,
+            routes=validated_routes,
+            route_upstreams=handlers,
+            api_key=api_key,
         )
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -482,6 +587,11 @@ class HostInterceptionProxy:
         *,
         upstream_base_url: str = "http://127.0.0.1:18000/v1",
         trace_out: str | Path | None = None,
+        routes: Mapping[str, str] | None = None,
+        route_upstreams: Mapping[str, UpstreamHandler] | None = None,
+        api_key: str | None = None,
+        inject_top_logprobs: int | None = 5,
+        inject_return_token_ids: bool = False,
     ) -> Path:
         """Start an OpenAI-compatible HTTP server over a Unix domain socket.
 
@@ -489,6 +599,13 @@ class HostInterceptionProxy:
         the host proxy solely through a mounted Unix socket (zero host TCP access).
         """
         self.profile.validate_endpoint(upstream_base_url)
+        validated_routes, handlers = self._prepare_routes(
+            routes,
+            route_upstreams,
+            api_key=api_key,
+            inject_top_logprobs=inject_top_logprobs,
+            inject_return_token_ids=inject_return_token_ids,
+        )
         path = Path(socket_path)
         if path.exists():
             path.unlink()
@@ -499,6 +616,9 @@ class HostInterceptionProxy:
             proxy=self,
             upstream_base_url=upstream_base_url,
             trace_out=Path(trace_out) if trace_out is not None else None,
+            routes=validated_routes,
+            route_upstreams=handlers,
+            api_key=api_key,
         )
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -634,10 +754,16 @@ class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
         proxy: HostInterceptionProxy,
         upstream_base_url: str,
         trace_out: Path | None,
+        routes: dict[str, str] | None = None,
+        route_upstreams: dict[str, UpstreamHandler] | None = None,
+        api_key: str | None = None,
     ) -> None:
         self.proxy = proxy
         self.upstream_base_url = upstream_base_url
         self.trace_out = trace_out
+        self.routes: dict[str, str] = dict(routes or {})
+        self.route_upstreams: dict[str, UpstreamHandler] = dict(route_upstreams or {})
+        self.api_key = api_key
         self.trace_lock = threading.Lock()
         super().__init__(server_address, handler_cls)
 
@@ -653,10 +779,16 @@ class _ThreadedOpenAIUnixHttpServer(socketserver.ThreadingMixIn, socketserver.Un
         proxy: HostInterceptionProxy,
         upstream_base_url: str,
         trace_out: Path | None,
+        routes: dict[str, str] | None = None,
+        route_upstreams: dict[str, UpstreamHandler] | None = None,
+        api_key: str | None = None,
     ) -> None:
         self.proxy = proxy
         self.upstream_base_url = upstream_base_url
         self.trace_out = trace_out
+        self.routes: dict[str, str] = dict(routes or {})
+        self.route_upstreams: dict[str, UpstreamHandler] = dict(route_upstreams or {})
+        self.api_key = api_key
         self.trace_lock = threading.Lock()
         super().__init__(server_address, handler_cls)
 
@@ -680,16 +812,60 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _resolve_route(
+        self, raw_path: str
+    ) -> tuple[str, str, UpstreamHandler | None] | None:
+        """Resolve default or ``/u/<route>/...`` OpenAI HTTP paths."""
+        path = raw_path.split("?", 1)[0]
+        if path in {"/v1/chat/completions", "/chat/completions"}:
+            return ("chat_completions", self.server.upstream_base_url, None)
+        if path in {"/v1/models", "/models"}:
+            return ("models", self.server.upstream_base_url, None)
+        if path.startswith("/u/"):
+            rest = path[3:]
+            route_name, sep, tail = rest.partition("/")
+            if not sep or route_name not in self.server.routes:
+                return None
+            subpath = "/" + tail
+            target_url = self.server.routes[route_name]
+            target_upstream = self.server.route_upstreams.get(route_name)
+            if subpath in {"/v1/chat/completions", "/chat/completions"}:
+                return ("chat_completions", target_url, target_upstream)
+            if subpath in {"/v1/models", "/models"}:
+                return ("models", target_url, target_upstream)
+        return None
+
     def do_GET(self) -> None:  # noqa: N802
-        if self.path in {"/health", "/v1/health"}:
+        path = self.path.split("?", 1)[0]
+        if path in {"/health", "/v1/health"}:
             self._write_json(200, {"status": "ok", "traces": len(self.server.proxy.traces)})
+            return
+        resolved = self._resolve_route(self.path)
+        if resolved is not None and resolved[0] == "models":
+            _, target_endpoint, _ = resolved
+            try:
+                self.server.proxy.profile.validate_endpoint(target_endpoint)
+            except PermissionError as exc:
+                self._write_json(403, {"error": {"message": str(exc), "type": "blocked_egress"}})
+                return
+            try:
+                payload = _fetch_openai_models(target_endpoint, api_key=self.server.api_key)
+            except Exception as exc:  # noqa: BLE001
+                self._write_json(
+                    502,
+                    {"error": {"message": f"upstream error: {exc}", "type": "upstream_error"}},
+                )
+                return
+            self._write_json(200, payload)
             return
         self._write_json(404, {"error": {"message": f"Unknown path: {self.path}"}})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path not in {"/v1/chat/completions", "/chat/completions"}:
+        resolved = self._resolve_route(self.path)
+        if resolved is None or resolved[0] != "chat_completions":
             self._write_json(404, {"error": {"message": f"Unsupported path: {self.path}"}})
             return
+        _, target_endpoint, route_upstream = resolved
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_len)
@@ -724,10 +900,12 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             session_id=session_id,
             turn_index=turn_index,
             kind="model_call",
-            endpoint=self.server.upstream_base_url,
+            endpoint=target_endpoint,
             payload=body,
         )
-        resp, trace = self.server.proxy.handle_with_trace(req)
+        resp, trace = self.server.proxy.handle_with_trace(
+            req, upstream_override=route_upstream
+        )
 
         if self.server.trace_out is not None:
             record_line = json.dumps(trace.to_dict(), sort_keys=True) + "\n"

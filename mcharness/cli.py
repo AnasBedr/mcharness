@@ -18,7 +18,11 @@ from mcharness.config import (
 )
 from mcharness.h5b import run_h5b_experiment
 from mcharness.hardware import HARDWARE_FLEET
-from mcharness.inspect_bridge import build_inspect_sandbox_spec
+from mcharness.inspect_bridge import (
+    build_inspect_sandbox_spec,
+    export_inspect_eval_log,
+    outcomes_from_traces,
+)
 from mcharness.judgemaxxing import (
     JUDGEMAXXING_ARMS,
     build_arm_command,
@@ -28,8 +32,14 @@ from mcharness.judgemaxxing import (
     render_orcd_sbatch,
     resolve_arm_hardware,
     run_arm_with_metadata,
+    validate_arm_endpoints,
 )
-from mcharness.provenance import scan_export_file
+from mcharness.provenance import (
+    Gate0LeakReport,
+    export_prime_rl_rollouts,
+    load_traces_jsonl,
+    scan_export_file,
+)
 from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
 from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
@@ -92,6 +102,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=18080,
         help="In-container loopback bridge port when --with-proxy is set.",
     )
+    p_sbatch.add_argument(
+        "--serve-model",
+        action="append",
+        default=[],
+        help=(
+            "Launch local vLLM via _orcd_vllm.sh as WEIGHTS_PATH[=SERVED_NAME][@PORT[:GPU]] "
+            "(repeatable for multi-model arms)."
+        ),
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -148,6 +167,12 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Upstream OpenAI-compatible base URL (e.g. http://127.0.0.1:18000/v1).",
     )
+    p_proxy.add_argument(
+        "--route",
+        action="append",
+        default=[],
+        help="Additional named upstream route as NAME=URL (served at /u/NAME/v1/...).",
+    )
     p_proxy.add_argument("--source", default="eicu", help="Dataset source for DUA tier checks.")
     p_proxy.add_argument("--host", default="127.0.0.1", help="Loopback bind host.")
     p_proxy.add_argument("--port", type=int, default=18080, help="Loopback bind port.")
@@ -161,6 +186,11 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=5,
         help="Inject top_logprobs on upstream calls (0 disables).",
+    )
+    p_proxy.add_argument(
+        "--return-token-ids",
+        action="store_true",
+        help="Inject return_token_ids=True for vLLM token-ID capture (Arm D prime-rl).",
     )
     p_proxy.add_argument(
         "--trace-out", default=None, help="Optional JSONL path for host-side TraceRecords."
@@ -190,6 +220,48 @@ def _build_parser() -> argparse.ArgumentParser:
     p_h5b.add_argument("--note-dir", default=None)
     p_h5b.add_argument("--mock", action="store_true", help="Offline synthetic mock mode.")
     p_h5b.add_argument("--out", default=None, help="Optional ID-free JSON summary path.")
+    p_h5b.add_argument(
+        "--trace-out",
+        default=None,
+        help="Optional ID-free host proxy TraceRecord JSONL path.",
+    )
+    p_h5b.add_argument(
+        "--inspect-out",
+        default=None,
+        help="Optional ID-free Inspect AI eval log JSON path.",
+    )
+
+    p_export = sub.add_parser(
+        "export-traces",
+        help="Export host proxy_traces.jsonl to PHI-free prime-rl JSONL or Inspect AI eval JSON.",
+    )
+    p_export.add_argument("trace_jsonl", help="Path to proxy_traces.jsonl file.")
+    p_export.add_argument(
+        "--format",
+        dest="export_format",
+        required=True,
+        choices=("prime-rl", "inspect"),
+        help="Target export schema.",
+    )
+    p_export.add_argument("--out", required=True, help="Output JSON/JSONL file path.")
+    p_export.add_argument(
+        "--rewards",
+        default=None,
+        help="Optional JSON mapping session_id -> float reward (prime-rl format).",
+    )
+    p_export.add_argument(
+        "--arm",
+        default="stage1-arm-a",
+        choices=sorted(JUDGEMAXXING_ARMS),
+        help="Arm ID for Inspect AI eval log metadata.",
+    )
+    p_export.add_argument("--source", default="synthetic", help="Dataset source tier.")
+    p_export.add_argument("--run-id", default="mcharness-export", help="Run ID for Inspect log.")
+    p_export.add_argument(
+        "--gate0-json",
+        default=None,
+        help="Path to Gate 0 report JSON (required on non-synthetic clinical Inspect exports).",
+    )
 
     return parser
 
@@ -237,6 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_remote_api=args.allow_remote_api,
             allowed_hosts=tuple(args.allowed_host),
         )
+        validate_arm_endpoints(profile, passthrough)
         inner = build_arm_command(args.arm_id, source=args.source, extra_args=passthrough)
         outer = build_sandbox_command(profile, inner)
         plan = {
@@ -271,6 +344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_url=args.base_url,
             with_proxy=args.with_proxy,
             proxy_port=args.proxy_port,
+            serve_models=args.serve_model,
             extra_args=passthrough,
         )
         if args.out:
@@ -338,8 +412,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             capture_logprobs=args.top_logprobs > 0,
         )
         profile.validate_endpoint(args.upstream)
+        parsed_routes: dict[str, str] = {}
+        for spec in args.route:
+            rname, sep, rurl = spec.partition("=")
+            rname = rname.strip()
+            rurl = rurl.strip()
+            if not sep or not rname or not rurl:
+                raise ValueError(f"Invalid --route {spec!r}; expected NAME=URL")
+            profile.validate_endpoint(rurl)
+            parsed_routes[rname] = rurl
         upstream_fn = make_openai_http_upstream(
-            args.upstream, inject_top_logprobs=args.top_logprobs or None
+            args.upstream,
+            inject_top_logprobs=args.top_logprobs or None,
+            inject_return_token_ids=args.return_token_ids,
         )
         proxy = HostInterceptionProxy(profile, upstream=upstream_fn)
         if args.check_only:
@@ -353,8 +438,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     {
                         "listen": listen,
                         "upstream": args.upstream,
+                        "routes": parsed_routes,
                         "dataset_tier": tier.value,
                         "top_logprobs": args.top_logprobs,
+                        "return_token_ids": args.return_token_ids,
                     },
                     indent=2,
                 )
@@ -365,6 +452,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.unix_socket,
                 upstream_base_url=args.upstream,
                 trace_out=args.trace_out,
+                routes=parsed_routes,
+                inject_top_logprobs=args.top_logprobs or None,
+                inject_return_token_ids=args.return_token_ids,
             )
             print(f"mcharness proxy listening on unix://{bound_sock} -> {args.upstream}")
         else:  # pragma: no cover
@@ -373,6 +463,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.port,
                 upstream_base_url=args.upstream,
                 trace_out=args.trace_out,
+                routes=parsed_routes,
+                inject_top_logprobs=args.top_logprobs or None,
+                inject_return_token_ids=args.return_token_ids,
             )
             print(f"mcharness proxy listening on http://{host}:{port}/v1 -> {args.upstream}")
         try:  # pragma: no cover
@@ -400,8 +493,58 @@ def main(argv: Sequence[str] | None = None) -> int:
             clinical_dir=args.clinical_dir,
             note_dir=args.note_dir,
             out_path=args.out,
+            trace_out=args.trace_out,
+            inspect_out=args.inspect_out,
         )
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "export-traces":
+        traces = load_traces_jsonl(args.trace_jsonl)
+        if args.export_format == "prime-rl":
+            rewards: dict[str, float] = {}
+            if args.rewards:
+                raw_rewards = json.loads(Path(args.rewards).read_text(encoding="utf-8"))
+                if not isinstance(raw_rewards, dict):
+                    raise ValueError("--rewards JSON must map session_id -> numeric reward")
+                rewards = {str(k): float(v) for k, v in raw_rewards.items()}
+            out = export_prime_rl_rollouts(traces, rewards=rewards, output_path=args.out)
+            print(f"Exported prime-rl rollouts to {out}")
+            return 0
+
+        tier = dataset_tier_for_source(args.source)
+        if args.gate0_json:
+            g0_raw = json.loads(Path(args.gate0_json).read_text(encoding="utf-8"))
+            gate0 = Gate0LeakReport(
+                passed=bool(g0_raw.get("passed", False)),
+                cutoff_minutes=float(g0_raw.get("cutoff_minutes", 360.0)),
+                checked_events=int(g0_raw.get("checked_events", 0)),
+                future_time_leaks=tuple(str(x) for x in g0_raw.get("future_time_leaks", ())),
+                canary_token_leaks=tuple(str(x) for x in g0_raw.get("canary_token_leaks", ())),
+            )
+        elif tier is DatasetTier.SYNTHETIC:
+            gate0 = Gate0LeakReport(
+                passed=True,
+                cutoff_minutes=360.0,
+                checked_events=len(traces),
+            )
+        else:
+            raise ValueError(
+                "Non-synthetic clinical Inspect exports require --gate0-json proving Gate 0 passed."
+            )
+        profile = build_arm_profile(args.arm, source=args.source)
+        setting = build_control_arena_setting(args.arm, profile=profile)
+        out = export_inspect_eval_log(
+            run_id=args.run_id,
+            arm_id=args.arm,
+            profile=profile,
+            setting=setting,
+            outcomes=outcomes_from_traces(traces),
+            traces=traces,
+            gate0=gate0,
+            output_path=args.out,
+        )
+        print(f"Exported Inspect AI eval log to {out}")
         return 0
 
     return 2  # pragma: no cover

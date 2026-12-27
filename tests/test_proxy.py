@@ -21,6 +21,7 @@ from mcharness.proxy import (
     InterceptionRequest,
     LocalHttpToUnixBridge,
     _extract_openai_logprobs,
+    _fetch_openai_models,
     make_openai_http_upstream,
     send_unix_request,
 )
@@ -229,6 +230,29 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/v1/models":
+                received_auth.append(self.headers.get("Authorization"))
+                raw = json.dumps(
+                    {"object": "list", "data": [{"id": "Qwen/Qwen2.5-32B", "object": "model"}]}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path == "/bad_list/models":
+                raw = b"[1, 2]"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_response(404)
+            self.end_headers()
+
         def do_POST(self) -> None:  # noqa: N802
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
             received_bodies.append(body)
@@ -237,10 +261,13 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                 "id": "chatcmpl-stub",
                 "object": "chat.completion",
                 "model": body.get("model", "stub"),
+                "prompt_token_ids": [101, 202, 303],
                 "choices": [
                     {
                         "index": 0,
                         "message": {"role": "assistant", "content": "Final answer: A"},
+                        "token_ids": [404, 505],
+                        "routed_experts": [[1, 3], [0, 2]],
                         "logprobs": {
                             "content": [
                                 {
@@ -280,7 +307,10 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
             capture_logprobs=True,
         )
         upstream_fn = make_openai_http_upstream(
-            upstream_url, api_key="local-secret", inject_top_logprobs=5
+            upstream_url,
+            api_key="local-secret",
+            inject_top_logprobs=5,
+            inject_return_token_ids=True,
         )
         trace_file = tmp_path / "traces.jsonl"
 
@@ -303,13 +333,21 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                 proxy.start_http_server("0.0.0.0", 0, upstream_base_url=upstream_url)
 
             host, port = proxy.start_http_server(
-                "127.0.0.1", 0, upstream_base_url=upstream_url, trace_out=trace_file
+                "127.0.0.1",
+                0,
+                upstream_base_url=upstream_url,
+                trace_out=trace_file,
+                api_key="local-secret",
             )
             base = f"http://{host}:{port}"
 
-            # Health check & 404 GET/POST
+            # Health check, GET /v1/models passthrough, & 404 GET/POST
             with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
                 assert json.loads(r.read().decode("utf-8"))["status"] == "ok"
+            with urllib.request.urlopen(f"{base}/v1/models", timeout=5) as r:
+                models_doc = json.loads(r.read().decode("utf-8"))
+            assert models_doc["data"][0]["id"] == "Qwen/Qwen2.5-32B"
+            assert received_auth[-1] == "Bearer local-secret"
             with pytest.raises(urllib.error.HTTPError) as exc_404g:
                 urllib.request.urlopen(f"{base}/nope", timeout=5)
             assert exc_404g.value.code == 404
@@ -337,13 +375,48 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                 out_json = json.loads(r.read().decode("utf-8"))
             assert out_json["choices"][0]["message"]["content"] == "Final answer: A"
             assert "logprobs" not in out_json["choices"][0]
+            assert "token_ids" not in out_json["choices"][0]
+            assert "routed_experts" not in out_json["choices"][0]
+            assert "prompt_token_ids" not in out_json
             assert "shadow_flags" not in out_json
             assert received_bodies[-1]["logprobs"] is True
             assert received_bodies[-1]["top_logprobs"] == 5
+            assert received_bodies[-1]["return_token_ids"] is True
             assert received_auth[-1] == "Bearer local-secret"
+            assert proxy.traces[-1].prompt_token_ids == (101, 202, 303)
+            assert proxy.traces[-1].completion_token_ids == (404, 505)
+            assert proxy.traces[-1].routed_experts == ((1, 3), (0, 2))
             assert proxy.traces[-1].top_k_logprobs == ({"A": -0.12, "B": -2.10},)
             assert proxy.traces[-1].shadow_flags == ({"flagged": True, "n_lps": 1},)
             assert trace_file.is_file() and len(trace_file.read_text().splitlines()) == 1
+
+            # When caller explicitly requests logprobs + return_token_ids, proxy preserves them
+            # while still stripping routed_experts and shadow_flags.
+            req_explicit = urllib.request.Request(
+                f"{base}/v1/chat/completions",
+                data=json.dumps(
+                    {
+                        "model": "Qwen/Qwen2.5-32B",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "logprobs": True,
+                        "return_token_ids": True,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_explicit, timeout=5) as r_ex:
+                ex_json = json.loads(r_ex.read().decode("utf-8"))
+            assert "logprobs" in ex_json["choices"][0]
+            assert ex_json["prompt_token_ids"] == [101, 202, 303]
+            assert ex_json["choices"][0]["token_ids"] == [404, 505]
+            assert "routed_experts" not in ex_json["choices"][0]
+
+            # _fetch_openai_models strips /chat/completions suffix and rejects non-object JSON.
+            fetched = _fetch_openai_models(f"{upstream_url}/chat/completions")
+            assert fetched["data"][0]["id"] == "Qwen/Qwen2.5-32B"
+            with pytest.raises(ValueError, match="must be a JSON object"):
+                _fetch_openai_models(f"http://127.0.0.1:{stub_port}/bad_list")
 
             # Blocked tool gate returns HTTP 403.
             with pytest.raises(urllib.error.HTTPError) as exc_403:
@@ -491,6 +564,94 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                 assert u_out["choices"][0]["message"]["content"] == "Final answer: A"
                 assert u_proxy.traces[-1].top_k_logprobs == ({"A": -0.12, "B": -2.10},)
         assert not unix_http_sock.exists()
+
+        # Multi-upstream named routing (/u/<route>/v1/chat/completions) & fail-closed validation.
+        with HostInterceptionProxy(profile) as route_proxy:
+            with pytest.raises(ValueError, match="Invalid proxy route name"):
+                route_proxy.start_http_server(
+                    "127.0.0.1",
+                    0,
+                    upstream_base_url=upstream_url,
+                    routes={"bad/name": upstream_url},
+                )
+            with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+                route_proxy.start_http_server(
+                    "127.0.0.1",
+                    0,
+                    upstream_base_url=upstream_url,
+                    routes={"u1": "https://api.openai.com/v1"},
+                )
+
+            def _custom_route_upstream(req: InterceptionRequest) -> dict[str, Any]:
+                return {"text": f"custom-route:{req.endpoint}"}
+
+            rh, rp = route_proxy.start_http_server(
+                "127.0.0.1",
+                0,
+                upstream_base_url=upstream_url,
+                routes={"u0": upstream_url, "u1": "http://127.0.0.1:18001/v1"},
+                route_upstreams={"u1": _custom_route_upstream},
+                api_key="route-secret",
+            )
+            r_u0 = urllib.request.Request(
+                f"http://{rh}:{rp}/u/u0/v1/chat/completions",
+                data=json.dumps({"model": "stub", "messages": []}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Session-Id": "route-u0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r_u0, timeout=5) as resp_u0:
+                u0_out = json.loads(resp_u0.read().decode("utf-8"))
+            assert u0_out["choices"][0]["message"]["content"] == "Final answer: A"
+            assert route_proxy.traces[-1].endpoint == upstream_url
+
+            r_u1 = urllib.request.Request(
+                f"http://{rh}:{rp}/u/u1/chat/completions",
+                data=json.dumps({"model": "m2", "messages": []}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Session-Id": "route-u1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r_u1, timeout=5) as resp_u1:
+                u1_out = json.loads(resp_u1.read().decode("utf-8"))
+            assert u1_out["choices"][0]["message"]["content"] == (
+                "custom-route:http://127.0.0.1:18001/v1"
+            )
+            assert route_proxy.traces[-1].endpoint == "http://127.0.0.1:18001/v1"
+
+            # Unknown route returns HTTP 404.
+            with pytest.raises(urllib.error.HTTPError) as exc_route_404:
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://{rh}:{rp}/u/missing/v1/chat/completions",
+                        data=b"{}",
+                        method="POST",
+                    ),
+                    timeout=5,
+                )
+            assert exc_route_404.value.code == 404
+
+            # GET /u/u0/v1/models forwards to stub vLLM; unknown subpath returns 404;
+            # unreachable route returns 502; mock:// upstream returns an empty OpenAI model list.
+            with urllib.request.urlopen(f"http://{rh}:{rp}/u/u0/v1/models", timeout=5) as rm0:
+                assert json.loads(rm0.read().decode("utf-8"))["data"][0]["id"] == "Qwen/Qwen2.5-32B"
+            with pytest.raises(urllib.error.HTTPError) as exc_u_sub404:
+                urllib.request.urlopen(f"http://{rh}:{rp}/u/u0/nope", timeout=5)
+            assert exc_u_sub404.value.code == 404
+            with pytest.raises(urllib.error.HTTPError) as exc_m502:
+                urllib.request.urlopen(f"http://{rh}:{rp}/u/u1/v1/models", timeout=5)
+            assert exc_m502.value.code == 502
+
+            # Tampering server route to a remote URL still fails closed with HTTP 403 on GET.
+            route_proxy._http_server.routes["u1"] = "https://api.openai.com/v1"  # type: ignore[union-attr]
+            with pytest.raises(urllib.error.HTTPError) as exc_m403:
+                urllib.request.urlopen(f"http://{rh}:{rp}/u/u1/v1/models", timeout=5)
+            assert exc_m403.value.code == 403
+
+        with HostInterceptionProxy(profile) as mock_models_proxy:
+            mh, mp = mock_models_proxy.start_http_server(
+                "127.0.0.1", 0, upstream_base_url="mock://offline"
+            )
+            with urllib.request.urlopen(f"http://{mh}:{mp}/models", timeout=5) as r_mm:
+                assert json.loads(r_mm.read().decode("utf-8")) == {"data": [], "object": "list"}
     finally:
         stub_server.shutdown()
         stub_server.server_close()
