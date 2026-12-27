@@ -209,6 +209,37 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     )
     assert "--model=Qwen/Qwen2.5-32B-Instruct-AWQ" in script_via_extra
 
+    # --with-proxy wires host Unix-socket proxy + in-container loopback bridge under --network=none.
+    proxy_script = render_orcd_sbatch(
+        "stage3-arm-e",
+        source="mimic_iv",
+        model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        proxy_port=18090,
+        extra_args=["--cases-per-window", "12"],
+    )
+    assert "mcharness proxy-serve --upstream http://127.0.0.1:18000/v1" in proxy_script
+    assert '--unix-socket "${PROXY_SOCK}"' in proxy_script
+    assert "--bridge-socket /run/mcharness/clinical-api.sock --port 18090" in proxy_script
+    assert "--base-url http://127.0.0.1:18090/v1" in proxy_script
+
+    proxy_script_eq = render_orcd_sbatch(
+        "stage3-arm-e",
+        source="eicu",
+        with_proxy=True,
+        extra_args=[
+            "--model=Qwen/Qwen2.5-32B-Instruct-AWQ",
+            "--base-url=http://127.0.0.1:18000/v1",
+        ],
+    )
+    assert "--base-url=http://127.0.0.1:18080/v1" in proxy_script_eq
+
+    with pytest.raises(ValueError, match="stage2-h6"):
+        render_orcd_sbatch("stage2-h6", source="synthetic", with_proxy=True)
+    with pytest.raises(ValueError, match="--with-proxy requires an explicit local --base-url"):
+        render_orcd_sbatch("stage1-leak-test", source="mimic_iv", with_proxy=True)
+
     # Credentialed datasets forbid unisolated SUBPROCESS execution.
     with pytest.raises(PermissionError, match="SUBPROCESS"):
         run_arm_isolated(

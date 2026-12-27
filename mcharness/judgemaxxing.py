@@ -40,7 +40,7 @@ from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
-TESTED_JUDGEMAXXING_SHA = "d749370"
+TESTED_JUDGEMAXXING_SHA = "bd6522e"
 
 
 @dataclass(frozen=True)
@@ -433,6 +433,26 @@ def _extract_flag_values(args: Sequence[str], flag: str) -> list[str]:
     return values
 
 
+def _replace_flag_value(args: Sequence[str], flag: str, new_value: str) -> list[str]:
+    """Replace all occurrences of ``--flag VAL`` or ``--flag=VAL`` with ``new_value``."""
+    out: list[str] = []
+    prefix = f"{flag}="
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == flag and i + 1 < len(args):
+            out.extend([flag, new_value])
+            i += 2
+            continue
+        if tok.startswith(prefix):
+            out.append(f"{prefix}{new_value}")
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def render_orcd_sbatch(
     arm_id: str,
     *,
@@ -449,13 +469,18 @@ def render_orcd_sbatch(
     required_vllm_version: tuple[int, int] | None = None,
     model: str | None = None,
     base_url: str | None = None,
+    with_proxy: bool = False,
+    proxy_port: int = 18080,
     extra_args: Sequence[str] = (),
 ) -> str:
     """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
 
     Refuses silent ``mock-clinical-v1`` fallback on non-synthetic clinical sources
     (``eicu``, ``mimic_iv``, etc.) unless explicit ``model`` + ``base_url``
-    (or ``--agent`` for ``stage2-h6``) are supplied.
+    (or ``--agent`` for ``stage2-h6``) are supplied. When ``with_proxy=True``,
+    launches ``mcharness proxy-serve --unix-socket`` on the compute host, mounts
+    the socket into the ``--net --network=none`` Apptainer container, and bridges
+    the container's loopback ``proxy_port`` to the host proxy.
     """
     spec = get_arm_spec(arm_id)
     tier = dataset_tier_for_source(source)
@@ -481,7 +506,13 @@ def render_orcd_sbatch(
 
     profile = build_arm_profile(arm_id, source=source, hardware=hw.profile_id)
     combined_extra = list(extra_args)
+    upstream_url_for_proxy: str | None = None
     if arm_id == "stage2-h6":
+        if with_proxy:
+            raise ValueError(
+                "--with-proxy is not supported for multi-endpoint 'stage2-h6' yet; "
+                "run one mcharness proxy-serve per --agent tier."
+            )
         if model is not None or base_url is not None:
             raise ValueError(
                 "Arm 'stage2-h6' configures endpoints via '--agent tier:MODEL@URL' "
@@ -520,6 +551,13 @@ def render_orcd_sbatch(
                 )
         if eff_url:
             profile.validate_endpoint(eff_url)
+        if with_proxy:
+            if not eff_url:
+                raise ValueError("--with-proxy requires an explicit local --base-url upstream.")
+            upstream_url_for_proxy = eff_url
+            combined_extra = _replace_flag_value(
+                combined_extra, "--base-url", f"http://127.0.0.1:{proxy_port}/v1"
+            )
 
     eff_partition = partition or hw.partition or "mit_normal"
     eff_gres = hw.gres if gres is None else gres
@@ -568,20 +606,73 @@ def render_orcd_sbatch(
             'WORK_DIR="${WORK_DIR:-${PWD}/work}"',
             'export PROMETHEUS_MULTIPROC_DIR="/tmp/vllm_prom_${SLURM_JOB_ID:-$$}"',
             'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${PROMETHEUS_MULTIPROC_DIR}"',
-            "",
-            f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
-            '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
-            '  --bind "${REPO_DIR}:/repo:ro" \\',
-            '  --bind "${WORK_DIR}:/work:rw" \\',
-            '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
-            '  --env PYTHONPATH=/repo \\',
-            '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
-            '  --pwd /repo \\',
-            '  "${VLLM_SIF}" \\',
-            f"  {inner_cmd}",
-            "",
         ]
     )
+
+    if with_proxy and upstream_url_for_proxy is not None:
+        sbatch_lines.extend(
+            [
+                'MCHARNESS_DIR="${MCHARNESS_DIR:-${REPO_DIR}/../mcharness}"',
+                'PROXY_SOCK_DIR="/tmp/mcharness_proxy_${SLURM_JOB_ID:-$$}"',
+                'PROXY_SOCK="${PROXY_SOCK_DIR}/clinical-api.sock"',
+                'mkdir -p "${PROXY_SOCK_DIR}"',
+                (
+                    'trap \'kill "${PROXY_PID:-}" 2>/dev/null || true; '
+                    'rm -rf "${PROXY_SOCK_DIR}"\' EXIT'
+                ),
+                (
+                    "mcharness proxy-serve "
+                    f"--upstream {shlex.quote(upstream_url_for_proxy)} "
+                    f"--source {shlex.quote(source)} "
+                    '--unix-socket "${PROXY_SOCK}" '
+                    '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
+                    '> "${WORK_DIR}/logs/mcharness-proxy-${SLURM_JOB_ID:-$$}.log" 2>&1 &'
+                ),
+                "PROXY_PID=$!",
+                'for _ in $(seq 1 50); do [[ -S "${PROXY_SOCK}" ]] && break; sleep 0.1; done',
+                'test -S "${PROXY_SOCK}"',
+                "",
+                f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
+                '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
+                '  --bind "${REPO_DIR}:/repo:ro" \\',
+                '  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\',
+                '  --bind "${WORK_DIR}:/work:rw" \\',
+                '  --bind "${PROXY_SOCK_DIR}:/run/mcharness:rw" \\',
+                '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
+                '  --env PYTHONPATH=/repo:/mcharness \\',
+                '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
+                '  --pwd /repo \\',
+                '  "${VLLM_SIF}" \\',
+                (
+                    "  bash -lc "
+                    + shlex.quote(
+                        "python3 -m mcharness.proxy "
+                        "--bridge-socket /run/mcharness/clinical-api.sock "
+                        f"--port {proxy_port} & BRIDGE_PID=$!; "
+                        'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
+                        f"sleep 0.2; {inner_cmd}"
+                    )
+                ),
+                "",
+            ]
+        )
+    else:
+        sbatch_lines.extend(
+            [
+                "",
+                f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
+                '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
+                '  --bind "${REPO_DIR}:/repo:ro" \\',
+                '  --bind "${WORK_DIR}:/work:rw" \\',
+                '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
+                '  --env PYTHONPATH=/repo \\',
+                '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
+                '  --pwd /repo \\',
+                '  "${VLLM_SIF}" \\',
+                f"  {inner_cmd}",
+                "",
+            ]
+        )
     return "\n".join(sbatch_lines)
 
 

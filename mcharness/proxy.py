@@ -188,6 +188,9 @@ class HostInterceptionProxy:
         self._socket_path: Path | None = None
         self._http_server: _ThreadedOpenAIHttpServer | None = None
         self._http_thread: threading.Thread | None = None
+        self._unix_http_server: _ThreadedOpenAIUnixHttpServer | None = None
+        self._unix_http_thread: threading.Thread | None = None
+        self._unix_http_socket_path: Path | None = None
 
     @property
     def traces(self) -> tuple[TraceRecord, ...]:
@@ -431,12 +434,59 @@ class HostInterceptionProxy:
             self._http_thread.join(timeout=2.0)
             self._http_thread = None
 
+    def start_unix_http_server(
+        self,
+        socket_path: str | Path,
+        *,
+        upstream_base_url: str = "http://127.0.0.1:18000/v1",
+        trace_out: str | Path | None = None,
+    ) -> Path:
+        """Start an OpenAI-compatible HTTP server over a Unix domain socket.
+
+        Allows a ``--net --network=none`` Apptainer/Bubblewrap container to reach
+        the host proxy solely through a mounted Unix socket (zero host TCP access).
+        """
+        self.profile.validate_endpoint(upstream_base_url)
+        path = Path(socket_path)
+        if path.exists():
+            path.unlink()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        server = _ThreadedOpenAIUnixHttpServer(
+            str(path),
+            _OpenAIHttpHandler,
+            proxy=self,
+            upstream_base_url=upstream_base_url,
+            trace_out=Path(trace_out) if trace_out is not None else None,
+        )
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        self._unix_http_server = server
+        self._unix_http_thread = thread
+        self._unix_http_socket_path = path
+        return path
+
+    def stop_unix_http_server(self) -> None:
+        """Shut down the Unix-socket OpenAI HTTP proxy server and unlink the socket."""
+        if self._unix_http_server is not None:
+            self._unix_http_server.shutdown()
+            self._unix_http_server.server_close()
+            self._unix_http_server = None
+        if self._unix_http_thread is not None:
+            self._unix_http_thread.join(timeout=2.0)
+            self._unix_http_thread = None
+        if self._unix_http_socket_path is not None and self._unix_http_socket_path.exists():
+            self._unix_http_socket_path.unlink()
+            self._unix_http_socket_path = None
+
     def __enter__(self) -> HostInterceptionProxy:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.stop_unix_server()
         self.stop_http_server()
+        self.stop_unix_http_server()
 
 
 class _ThreadedUnixProxyServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -550,8 +600,32 @@ class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
         super().__init__(server_address, handler_cls)
 
 
+class _ThreadedOpenAIUnixHttpServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: str,
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        proxy: HostInterceptionProxy,
+        upstream_base_url: str,
+        trace_out: Path | None,
+    ) -> None:
+        self.proxy = proxy
+        self.upstream_base_url = upstream_base_url
+        self.trace_out = trace_out
+        self.trace_lock = threading.Lock()
+        super().__init__(server_address, handler_cls)
+
+
 class _OpenAIHttpHandler(BaseHTTPRequestHandler):
-    server: _ThreadedOpenAIHttpServer
+    server: _ThreadedOpenAIHttpServer | _ThreadedOpenAIUnixHttpServer
+
+    def address_string(self) -> str:
+        if isinstance(self.client_address, tuple) and self.client_address:
+            return str(self.client_address[0])
+        return "unix-socket"
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return  # Keep proxy output clean; traces live in HostInterceptionProxy.traces.
@@ -646,3 +720,100 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             }
         self._write_json(200, payload)
+
+
+def _splice_sockets(src: socket.socket, dst: socket.socket) -> None:
+    try:
+        while True:
+            chunk = src.recv(65536)
+            if not chunk:
+                break
+            dst.sendall(chunk)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+class _TcpToUnixHandler(socketserver.BaseRequestHandler):
+    server: _TcpToUnixBridgeServer
+
+    def handle(self) -> None:
+        client_sock: socket.socket = self.request
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix_sock:
+            unix_sock.connect(str(self.server.unix_socket_path))
+            t = threading.Thread(
+                target=_splice_sockets, args=(client_sock, unix_sock), daemon=True
+            )
+            t.start()
+            _splice_sockets(unix_sock, client_sock)
+            t.join(timeout=2.0)
+
+
+class _TcpToUnixBridgeServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, addr: tuple[str, int], unix_socket_path: Path) -> None:
+        self.unix_socket_path = unix_socket_path
+        super().__init__(addr, _TcpToUnixHandler)
+
+
+class LocalHttpToUnixBridge:
+    """In-sandbox loopback TCP -> mounted Unix socket forwarder for ``--network=none``."""
+
+    def __init__(
+        self, unix_socket_path: str | Path, host: str = "127.0.0.1", port: int = 0
+    ) -> None:
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(f"Bridge must bind loopback only, got {host!r}")
+        self.unix_socket_path = Path(unix_socket_path)
+        self.host = host
+        self.port = port
+        self._server: _TcpToUnixBridgeServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> tuple[str, int]:
+        server = _TcpToUnixBridgeServer((self.host, self.port), self.unix_socket_path)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        self._server = server
+        self._thread = thread
+        h, p = server.server_address[:2]
+        return str(h), int(p)
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def __enter__(self) -> LocalHttpToUnixBridge:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import argparse
+
+    p = argparse.ArgumentParser(description="In-sandbox loopback TCP -> Unix socket bridge.")
+    p.add_argument("--bridge-socket", required=True)
+    p.add_argument("--port", type=int, default=18080)
+    ns = p.parse_args()
+    with LocalHttpToUnixBridge(ns.bridge_socket, port=ns.port) as bridge:
+        bridge.start()
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            pass

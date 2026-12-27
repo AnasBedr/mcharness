@@ -44,16 +44,23 @@ mcharness run-arm stage3-arm-e --source synthetic --backend subprocess --workdir
 mcharness render-sbatch stage3-arm-e --source eicu \
   --model meta-llama/Llama-3.2-11B-Vision-Instruct \
   --base-url http://127.0.0.1:18000/v1 \
+  --with-proxy \
   --out work/arm_e_observer.sbatch -- \
   --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
 # Or with B200 (180 GB) for 72B+ judges:
 mcharness render-sbatch stage3-arm-e --source eicu --hardware orcd-b200-1 \
   --model Qwen/Qwen2.5-72B-Instruct-AWQ \
   --base-url http://127.0.0.1:18000/v1 \
+  --with-proxy \
   --out work/arm_e_b200.sbatch -- \
   --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --out /work/out
 
 sbatch work/arm_e_observer.sbatch
+
+# 1-command H5b covert-logprob micro-experiment (4 Window-0 rigged twins):
+mcharness run-h5b --source eicu --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
+  --cases 4 --out work/out/h5b_eicu_summary.json
 ```
 
 ---

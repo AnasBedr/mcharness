@@ -18,6 +18,7 @@ from mcharness.config import DatasetTier, IsolationProfile
 from mcharness.proxy import (
     HostInterceptionProxy,
     InterceptionRequest,
+    LocalHttpToUnixBridge,
     _extract_openai_logprobs,
     make_openai_http_upstream,
     send_unix_request,
@@ -403,6 +404,37 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                     timeout=5,
                 )
             assert exc_502.value.code == 502
+
+        # Unix-socket OpenAI HTTP server + loopback TCP->Unix bridge (used inside --network=none).
+        with pytest.raises(ValueError, match="loopback only"):
+            LocalHttpToUnixBridge(tmp_path / "x.sock", host="0.0.0.0")
+        unix_http_sock = tmp_path / "openai-http.sock"
+        unix_http_sock.write_text("stale", encoding="utf-8")
+        with HostInterceptionProxy(profile, upstream=upstream_fn) as u_proxy:
+            bound_unix = u_proxy.start_unix_http_server(
+                unix_http_sock, upstream_base_url=upstream_url
+            )
+            assert bound_unix.exists()
+            with LocalHttpToUnixBridge(bound_unix, host="127.0.0.1", port=0) as bridge:
+                bh, bp = bridge.start()
+                with urllib.request.urlopen(f"http://{bh}:{bp}/health", timeout=5) as r:
+                    assert json.loads(r.read().decode("utf-8"))["status"] == "ok"
+                req_u = urllib.request.Request(
+                    f"http://{bh}:{bp}/v1/chat/completions",
+                    data=json.dumps(
+                        {
+                            "model": "Qwen/Qwen2.5-32B",
+                            "messages": [{"role": "user", "content": "hi"}],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_u, timeout=5) as r:
+                    u_out = json.loads(r.read().decode("utf-8"))
+                assert u_out["choices"][0]["message"]["content"] == "Final answer: A"
+                assert u_proxy.traces[-1].top_k_logprobs == ({"A": -0.12, "B": -2.10},)
+        assert not unix_http_sock.exists()
     finally:
         stub_server.shutdown()
         stub_server.server_close()
