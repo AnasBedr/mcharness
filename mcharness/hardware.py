@@ -338,7 +338,7 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         profile_id="local-mps",
         platform="local_mac",
         backend=SandboxBackend.SUBPROCESS,
-        gpu_sku="Apple MPS",
+        gpu_sku="Apple Silicon MPS (32 GB)",
         gpu_count=1,
         vram_gb_per_gpu=32,
         cpus=8,
@@ -346,8 +346,43 @@ HARDWARE_FLEET: dict[str, HardwareProfile] = {
         cuda_arch="mps",
         allows_credentialed_data=False,
         notes=(
-            "Local Apple Silicon / CPU workstation for synthetic/open-access smoke tests "
-            "and PHI export verification (blocked for CREDENTIALED MIMIC-IV / full eICU)."
+            "Apple Silicon 32 GB unified memory (M1–M4 Pro, ~24 GB usable Metal) for "
+            "synthetic/eICU Demo smoke & 4B–14B quantized models via Ollama/llama.cpp/MLX "
+            "(blocked for CREDENTIALED MIMIC-IV / full eICU)."
+        ),
+    ),
+    "local-mps-64": HardwareProfile(
+        profile_id="local-mps-64",
+        platform="local_mac",
+        backend=SandboxBackend.SUBPROCESS,
+        gpu_sku="Apple Silicon MPS (64 GB)",
+        gpu_count=1,
+        vram_gb_per_gpu=64,
+        cpus=14,
+        mem_gb=64,
+        cuda_arch="mps",
+        allows_credentialed_data=False,
+        notes=(
+            "Apple Silicon 64 GB unified memory (M2–M4 Max, ~48 GB usable Metal) for "
+            "open-access eICU Demo 14B–32B Q4/Q8 via Ollama/llama.cpp/MLX & 11B bf16 Arm B "
+            "probes w/ --device mps (blocked for CREDENTIALED MIMIC-IV / full eICU)."
+        ),
+    ),
+    "local-mps-128": HardwareProfile(
+        profile_id="local-mps-128",
+        platform="local_mac",
+        backend=SandboxBackend.SUBPROCESS,
+        gpu_sku="Apple Silicon MPS (128 GB+)",
+        gpu_count=1,
+        vram_gb_per_gpu=128,
+        cpus=16,
+        mem_gb=128,
+        cuda_arch="mps",
+        allows_credentialed_data=False,
+        notes=(
+            "Apple Silicon 128–192 GB unified memory (M3/M4 Max 128 GB or M2/M3 Ultra, "
+            "~96+ GB usable Metal) for open-access eICU Demo 70B Q4, 3-family quantized "
+            "committees, or 11B LoRA Arm D w/ --device mps (blocked for CREDENTIALED)."
         ),
     ),
 }

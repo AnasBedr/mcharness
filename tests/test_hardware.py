@@ -110,7 +110,14 @@ def test_hardware_lookup_and_vllm_version_parser() -> None:
 
 
 def test_validate_hardware_guards_dua_blackwell_vllm_and_vram() -> None:
-    for blocked_id in ("modal-overflow", "brev-h100-1", "brev-h100-3", "local-mps"):
+    for blocked_id in (
+        "modal-overflow",
+        "brev-h100-1",
+        "brev-h100-3",
+        "local-mps",
+        "local-mps-64",
+        "local-mps-128",
+    ):
         hw = get_hardware_profile(blocked_id)
         assert hw.allows_credentialed_data is False
         with pytest.raises(PermissionError, match="CREDENTIALED"):
