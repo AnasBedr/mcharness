@@ -403,12 +403,27 @@ def run_isolation_probe(
     )
     out = res.stdout.strip()
     if not res.ok:
+        err_text = res.stderr.strip()
+        detail = f"Probe process exited {res.returncode}: {err_text}"
+        if backend is SandboxBackend.BWRAP and any(
+            hint in err_text
+            for hint in (
+                "RTM_NEWADDR",
+                "Operation not permitted",
+                "Permission denied",
+                "setting up uid map",
+            )
+        ):
+            detail += (
+                " (host kernel/AppArmor restricts unprivileged bwrap user/network "
+                "namespaces; use Apptainer on MIT ORCD or enable a bwrap AppArmor profile)"
+            )
         return IsolationProbeResult(
             backend=backend.value,
             isolation_level=level,
             binary_available=True,
             passed=False,
-            detail=f"Probe process exited {res.returncode}: {res.stderr.strip()}",
+            detail=detail,
             network_isolated=False if is_os_ns else None,
         )
     import json

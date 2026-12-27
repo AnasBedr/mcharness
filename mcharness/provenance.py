@@ -121,6 +121,36 @@ def scan_for_phi_and_ids(obj: Any, *, prefix: str = "$") -> list[ExportFinding]:
     return findings
 
 
+def scan_export_file(path: str | Path) -> list[ExportFinding]:
+    """Scan a JSON or line-delimited JSONL export file for PHI or clinical IDs."""
+    target = Path(path)
+    text = target.read_text(encoding="utf-8")
+    if target.suffix.lower() != ".jsonl":
+        try:
+            doc = json.loads(text)
+            return scan_for_phi_and_ids(doc)
+        except json.JSONDecodeError:
+            pass
+
+    findings: list[ExportFinding] = []
+    parsed_any = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            row = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON/JSONL on line {line_no} of {target}: {exc.msg}"
+            ) from exc
+        parsed_any = True
+        findings.extend(scan_for_phi_and_ids(row, prefix=f"$[line {line_no}]"))
+    if not parsed_any:
+        raise ValueError(f"Empty JSON/JSONL file: {target}")
+    return findings
+
+
 def write_id_free_json(path: str | Path, payload: Mapping[str, Any]) -> Path:
     """Fail closed if ``payload`` contains any clinical ID/PHI, then write JSON."""
     findings = scan_for_phi_and_ids(payload)

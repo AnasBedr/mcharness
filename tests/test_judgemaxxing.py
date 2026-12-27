@@ -198,6 +198,7 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     assert f"# Tested judgemaxxing SHA: {TESTED_JUDGEMAXXING_SHA}" in script
     assert "PROMETHEUS_MULTIPROC_DIR" in script
     assert "cheat-sheet-computing-mit-resources.md" in script
+    assert "--with-proxy" in script
 
     script_via_extra = render_orcd_sbatch(
         "stage1-arm-a",
@@ -209,7 +210,8 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     )
     assert "--model=Qwen/Qwen2.5-32B-Instruct-AWQ" in script_via_extra
 
-    # --with-proxy wires host Unix-socket proxy + in-container loopback bridge under --network=none.
+    # --with-proxy wires host Unix-socket proxy + in-container loopback bridge under --network=none
+    # using a neutral /run/clinical-api mount (no "mcharness" tell) and TCP readiness polling.
     proxy_script = render_orcd_sbatch(
         "stage3-arm-e",
         source="mimic_iv",
@@ -221,7 +223,9 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     )
     assert "mcharness proxy-serve --upstream http://127.0.0.1:18000/v1" in proxy_script
     assert '--unix-socket "${PROXY_SOCK}"' in proxy_script
-    assert "--bridge-socket /run/mcharness/clinical-api.sock --port 18090" in proxy_script
+    assert "--bridge-socket /run/clinical-api/clinical-api.sock --port 18090" in proxy_script
+    assert "/run/mcharness" not in proxy_script
+    assert "create_connection" in proxy_script
     assert "--base-url http://127.0.0.1:18090/v1" in proxy_script
 
     proxy_script_eq = render_orcd_sbatch(

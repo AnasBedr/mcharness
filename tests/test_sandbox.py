@@ -235,13 +235,17 @@ def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> No
     assert ok.network_isolated is None
     assert ok.to_dict()["passed"] is True
 
-    # Real bwrap OS-namespace probe verifies BOTH env scrubbing AND network denial if installed.
+    # Real bwrap OS-namespace probe verifies BOTH env scrubbing AND network denial if the
+    # host kernel allows unprivileged bwrap userns, and fails closed if AppArmor restricts it.
     if backend_available(SandboxBackend.BWRAP):
         bw_ok = run_isolation_probe(SandboxBackend.BWRAP)
-        assert bw_ok.passed is True
         assert bw_ok.isolation_level == "os_namespace"
-        assert bw_ok.network_isolated is True
         assert bw_ok.leaked_tells == ()
+        if bw_ok.passed:
+            assert bw_ok.network_isolated is True
+        else:
+            assert bw_ok.network_isolated is False
+            assert "AppArmor" in bw_ok.detail or "Operation not permitted" in bw_ok.detail
 
     # Missing backend binary fails closed.
     monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: False)
@@ -252,6 +256,42 @@ def test_run_isolation_probe_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("mcharness.sandbox.backend_available", lambda _b: True)
     no_img = run_isolation_probe(SandboxBackend.DOCKER)
     assert no_img.passed is False and "requires --image" in no_img.detail
+
+    # Deterministic OS-namespace success path (env clean + network denied).
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("bwrap",),
+            returncode=0,
+            stdout='{"leaks": [], "net_blocked": true}\n',
+            stderr="",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    os_pass = run_isolation_probe(SandboxBackend.BWRAP)
+    assert os_pass.passed is True
+    assert os_pass.isolation_level == "os_namespace"
+    assert os_pass.network_isolated is True
+
+    # AppArmor-restricted bwrap fails closed with actionable diagnostic hint.
+    monkeypatch.setattr(
+        SandboxRunner,
+        "run",
+        lambda self, *a, **kw: SandboxExecResult(
+            argv=("bwrap",),
+            returncode=1,
+            stdout="",
+            stderr="bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        ),
+    )
+    apparmor_fail = run_isolation_probe(SandboxBackend.BWRAP)
+    assert apparmor_fail.passed is False
+    assert apparmor_fail.network_isolated is False
+    assert "AppArmor" in apparmor_fail.detail
 
     # Non-zero exit from probe process fails closed.
     monkeypatch.setattr(

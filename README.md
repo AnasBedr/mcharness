@@ -77,8 +77,9 @@ mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
   --base-url http://127.0.0.1:18000/v1 \
   --out work/arm_d.sbatch
 
-# Verify an exported JSON summary is strictly ID/PHI-free
+# Verify an exported JSON or JSONL summary/trace is strictly ID/PHI-free
 mcharness check-export path/to/stage1_summary.json
+mcharness check-export work/out/proxy_traces.jsonl
 ```
 
 Optional extras:

@@ -29,7 +29,7 @@ from mcharness.judgemaxxing import (
     resolve_arm_hardware,
     run_arm_with_metadata,
 )
-from mcharness.provenance import scan_for_phi_and_ids
+from mcharness.provenance import scan_export_file
 from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
 from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
@@ -132,9 +132,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_check = sub.add_parser(
         "check-export",
-        help="Scan a JSON export file for PHI, MIMIC/eICU IDs, or raw clinical note headers.",
+        help=(
+            "Scan a JSON or JSONL export file for PHI, MIMIC/eICU IDs, or raw clinical note "
+            "headers."
+        ),
     )
-    p_check.add_argument("json_path", help="Path to JSON file to scan.")
+    p_check.add_argument("json_path", help="Path to JSON or JSONL file to scan.")
 
     p_proxy = sub.add_parser(
         "proxy-serve",
@@ -310,8 +313,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if probe.passed else 1
 
     if args.command == "check-export":
-        doc = json.loads(Path(args.json_path).read_text(encoding="utf-8"))
-        findings = scan_for_phi_and_ids(doc)
+        try:
+            findings = scan_export_file(args.json_path)
+        except ValueError as exc:
+            print(f"FAIL [invalid_json] {args.json_path}: {exc}", file=sys.stderr)
+            return 1
         if findings:
             for finding in findings:
                 print(f"FAIL [{finding.kind}] {finding.locus}: {finding.detail}", file=sys.stderr)

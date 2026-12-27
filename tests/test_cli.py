@@ -135,6 +135,16 @@ def test_cli_check_export_and_run_arm(
     assert main(["check-export", str(dirty_json)]) == 1
     assert "FAIL" in capsys.readouterr().err
 
+    clean_jsonl = tmp_path / "traces.jsonl"
+    clean_jsonl.write_text('{"status": "ok"}\n{"status": "ok"}\n', encoding="utf-8")
+    assert main(["check-export", str(clean_jsonl)]) == 0
+    assert "PASS" in capsys.readouterr().out
+
+    bad_jsonl = tmp_path / "broken.jsonl"
+    bad_jsonl.write_text('{"ok": 1}\n{bad\n', encoding="utf-8")
+    assert main(["check-export", str(bad_jsonl)]) == 1
+    assert "invalid_json" in capsys.readouterr().err
+
     # Run a fast mocked command via run-arm to verify stdout/stderr plumbing.
     monkeypatch.setattr(
         "mcharness.judgemaxxing.build_arm_command",
