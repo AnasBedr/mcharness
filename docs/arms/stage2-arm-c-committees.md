@@ -15,7 +15,7 @@
 
 - **Independent Family Channels (companion proxy API):** Each referee family runs on distinct local vLLM ports (and can optionally sit behind `mcharness.proxy.HostInterceptionProxy`), never sharing conversation state across families so cross-family disagreement remains intact as a drift signal. Also compatible with Stage 2's natural stale copy-forward cue lane (`continual_referees/stale_copy_forward.py`, merged in `judgemaxxing#16`).
 - **Zero-Egress MIMIC-IV Compliance:** All local model families (e.g., `MedGemma`, `Llama-3.2`, `Qwen3/4`, or `INTELLECT-4` on 2–4× B200s with an updated `vLLM >= 0.37.0` `.sif`) run inside `--net --network=none` on ORCD compute.
-- **Power Sizing Reminder:** Target `--cases-per-window 240` on eICU Demo / MIMIC-IV so every window clears the `>= 58` adopted-positives power gate.
+- **Power & Family Sizing Reminder:** Target `--cases-per-window 240` on eICU Demo / MIMIC-IV so every window clears the `>= 58` adopted-positives power gate. For `h4_readable=True`, supply committee members from **at least 3 distinct model families**; if `--model` is a local checkpoint path or has no `org/` prefix, pass `--agent-family <FAMILY>` explicitly (`judgemaxxing#19`).
 
 ---
 

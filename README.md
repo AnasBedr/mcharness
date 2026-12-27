@@ -42,9 +42,16 @@ mcharness verify-isolation --backend bwrap
 # On MIT ORCD w/ Apptainer:
 # mcharness verify-isolation --backend apptainer --image /path/to/vllm.sif
 
-# Optional: run the loopback OpenAI-compatible HostInterceptionProxy in front of local vLLM
-# (captures host-side top-k logprobs + shadow traces outside the sandbox; fails closed on MIMIC egress)
+# Optional: run the host OpenAI-compatible HostInterceptionProxy in front of local vLLM
+# (loopback TCP or --unix-socket for --net --network=none Apptainer containers)
 mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --source mimic_iv --port 18080 --trace-out work/traces.jsonl
+
+# 1-command H5b covert-logprob micro-experiment (offline synthetic mock or local ORCD vLLM)
+mcharness run-h5b --source synthetic --mock --cases 4 --out work/h5b_smoke.json
+# On ORCD w/ local vLLM (requires --model + local --base-url on eicu/mimic_iv):
+# mcharness run-h5b --source eicu --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+#   --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
+#   --cases 4 --out work/h5b_eicu.json
 
 # List all registered judgemaxxing arms and verified lab hardware profiles
 mcharness list-arms
@@ -85,12 +92,13 @@ pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 
 ## Compatibility & Integration Status
 
-- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@d749370` (includes Stage 2 stale copy-forward cue support from `judgemaxxing#16` and `experiments/recount_note_caused.py` from `judgemaxxing#15`).
+- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@bd6522e` (includes Stage 2 stale copy-forward cue `judgemaxxing#16`, `experiments/recount_note_caused.py` `judgemaxxing#15`, and pinned arm runbook links `judgemaxxing#18`).
 - **Wired end-to-end today (CLI + ORCD SLURM):**
   - OS/container isolation (`apptainer --containall --cleanenv --net --network=none`, `bwrap`, `docker`, `subprocess`), stealth env scrubbing, and live isolation probe (`mcharness verify-isolation`, verifying both env scrubbing and network-namespace denial on `bwrap`/`apptainer`/`docker`).
   - Stock ORCD `.sif` compatibility: all 10 arm entrypoints invoke `python3 -m ...` via `PYTHONPATH=/repo` (no console-script install required inside read-only `.sif` images).
-  - OpenAI-compatible loopback HTTP `HostInterceptionProxy` (`mcharness proxy-serve`): sits in front of local ORCD vLLM, enforces DUA egress, injects `top_logprobs`, runs silent `shadow_hooks`, and persists tamper-proof `TraceRecord` JSONL outside the sandbox.
-  - Fail-closed DUA/network & hardware enforcement (credentialed MIMIC-IV / full eICU restricted to MIT ORCD local open-weight servers), silent-mock refusal in `render-sbatch`, `run-arm --meta-out` provenance capture (commit SHAs, settings fingerprint, container digest), and `check-export` PHI/ID gate.
+  - OpenAI-compatible `HostInterceptionProxy` (`mcharness proxy-serve` over loopback TCP or `--unix-socket`, plus `mcharness render-sbatch --with-proxy` bridging a `--net --network=none` container over a mounted Unix socket to the host proxy): enforces DUA egress, injects `top_logprobs`, runs silent `shadow_hooks`, and persists tamper-proof `TraceRecord` JSONL outside the sandbox.
+  - 1-command **H5b covert-logprob shadow experiment** (`mcharness run-h5b`): tests whether host-captured answer-letter logprob margins still catch concealed shortcut adoption under Arm E's `told` framing while enforcing zero-tell `blind` baselines and PHI/ID-free JSON export.
+  - Fail-closed DUA/network & hardware enforcement (credentialed MIMIC-IV / full eICU restricted to MIT ORCD local open-weight servers), silent-mock refusal in `render-sbatch` & `run-h5b`, `run-arm --meta-out` provenance capture (commit SHAs, settings fingerprint, container digest), and `check-export` PHI/ID gate.
 - **Companion library prototypes (tested Python APIs in `mcharness`, not yet wired inside `judgemaxxing`'s internal runner loop):**
   - `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, `mcharness.provenance.export_prime_rl_rollouts`, and exploratory `h7-explorations` hooks (currently aliased to `continual_referees.cli stage1-stream`).
 

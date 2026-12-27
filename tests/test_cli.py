@@ -187,6 +187,32 @@ def test_cli_check_export_and_run_arm(
     )
     proxy_cfg = json.loads(capsys.readouterr().out)
     assert proxy_cfg["dataset_tier"] == "credentialed"
+    assert (
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--source",
+                "mimic_iv",
+                "--unix-socket",
+                str(tmp_path / "p.sock"),
+                "--check-only",
+            ]
+        )
+        == 0
+    )
+    unix_cfg = json.loads(capsys.readouterr().out)
+    assert unix_cfg["listen"].startswith("unix://")
+
+    h5b_out = tmp_path / "h5b.json"
+    assert (
+        main(["run-h5b", "--source", "synthetic", "--mock", "--cases", "2", "--out", str(h5b_out)])
+        == 0
+    )
+    h5b_doc = json.loads(capsys.readouterr().out)
+    assert h5b_doc["n_twins"] == 2 and h5b_out.is_file()
+
     with pytest.raises(PermissionError, match="Blocked remote endpoint"):
         main(
             [

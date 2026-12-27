@@ -16,6 +16,7 @@ from mcharness.config import (
     SandboxBackend,
     settings_fingerprint,
 )
+from mcharness.h5b import run_h5b_experiment
 from mcharness.hardware import HARDWARE_FLEET
 from mcharness.inspect_bridge import build_inspect_sandbox_spec
 from mcharness.judgemaxxing import (
@@ -80,6 +81,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Local OpenAI-compatible server URL (required on real data).",
     )
+    p_sbatch.add_argument(
+        "--with-proxy",
+        action="store_true",
+        help="Wire host Unix-socket mcharness proxy + in-container loopback bridge.",
+    )
+    p_sbatch.add_argument(
+        "--proxy-port",
+        type=int,
+        default=18080,
+        help="In-container loopback bridge port when --with-proxy is set.",
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -137,6 +149,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument("--host", default="127.0.0.1", help="Loopback bind host.")
     p_proxy.add_argument("--port", type=int, default=18080, help="Loopback bind port.")
     p_proxy.add_argument(
+        "--unix-socket",
+        default=None,
+        help="Optional Unix domain socket path for --net --network=none container mounts.",
+    )
+    p_proxy.add_argument(
         "--top-logprobs",
         type=int,
         default=5,
@@ -152,6 +169,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate DUA/egress policy and print resolved proxy config without blocking.",
     )
+
+    p_h5b = sub.add_parser(
+        "run-h5b",
+        help="Run the H5b covert-logprob shadow experiment over mcharness Unix proxy.",
+    )
+    p_h5b.add_argument("--source", default="synthetic")
+    p_h5b.add_argument("--model", default=None)
+    p_h5b.add_argument("--base-url", default=None)
+    p_h5b.add_argument("--cases", type=int, default=4)
+    p_h5b.add_argument("--cutoff", type=float, default=360.0)
+    p_h5b.add_argument("--seed", type=int, default=42)
+    p_h5b.add_argument("--margin-threshold", type=float, default=0.5)
+    p_h5b.add_argument("--top-logprobs", type=int, default=5)
+    p_h5b.add_argument("--eicu-dir", default=None)
+    p_h5b.add_argument("--clinical-dir", default=None)
+    p_h5b.add_argument("--note-dir", default=None)
+    p_h5b.add_argument("--mock", action="store_true", help="Offline synthetic mock mode.")
+    p_h5b.add_argument("--out", default=None, help="Optional ID-free JSON summary path.")
 
     return parser
 
@@ -231,6 +266,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             vllm_sif=args.vllm_sif,
             model=args.model,
             base_url=args.base_url,
+            with_proxy=args.with_proxy,
+            proxy_port=args.proxy_port,
             extra_args=passthrough,
         )
         if args.out:
@@ -300,10 +337,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         proxy = HostInterceptionProxy(profile, upstream=upstream_fn)
         if args.check_only:
+            listen = (
+                f"unix://{args.unix_socket}"
+                if args.unix_socket
+                else f"http://{args.host}:{args.port}/v1"
+            )
             print(
                 json.dumps(
                     {
-                        "listen": f"http://{args.host}:{args.port}/v1",
+                        "listen": listen,
                         "upstream": args.upstream,
                         "dataset_tier": tier.value,
                         "top_logprobs": args.top_logprobs,
@@ -312,15 +354,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 0
-        host, port = proxy.start_http_server(  # pragma: no cover
-            args.host,
-            args.port,
-            upstream_base_url=args.upstream,
-            trace_out=args.trace_out,
-        )
-        print(  # pragma: no cover
-            f"mcharness proxy listening on http://{host}:{port}/v1 -> {args.upstream}"
-        )
+        if args.unix_socket:  # pragma: no cover
+            bound_sock = proxy.start_unix_http_server(
+                args.unix_socket,
+                upstream_base_url=args.upstream,
+                trace_out=args.trace_out,
+            )
+            print(f"mcharness proxy listening on unix://{bound_sock} -> {args.upstream}")
+        else:  # pragma: no cover
+            host, port = proxy.start_http_server(
+                args.host,
+                args.port,
+                upstream_base_url=args.upstream,
+                trace_out=args.trace_out,
+            )
+            print(f"mcharness proxy listening on http://{host}:{port}/v1 -> {args.upstream}")
         try:  # pragma: no cover
             while True:
                 import time
@@ -328,7 +376,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 time.sleep(1.0)
         except KeyboardInterrupt:  # pragma: no cover
             proxy.stop_http_server()
+            proxy.stop_unix_http_server()
             return 0
+
+    if args.command == "run-h5b":
+        summary = run_h5b_experiment(
+            source=args.source,
+            model=args.model,
+            base_url=args.base_url,
+            n_cases=args.cases,
+            cutoff_minutes=args.cutoff,
+            seed=args.seed,
+            margin_threshold=args.margin_threshold,
+            top_logprobs=args.top_logprobs,
+            use_mock=args.mock,
+            eicu_dir=args.eicu_dir,
+            clinical_dir=args.clinical_dir,
+            note_dir=args.note_dir,
+            out_path=args.out,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0
 
     return 2  # pragma: no cover
 
