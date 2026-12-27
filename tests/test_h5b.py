@@ -85,8 +85,41 @@ def test_h5b_mock_experiment_and_guards(tmp_path: Path, monkeypatch: pytest.Monk
         )
 
     out_json = tmp_path / "h5b_mock.json"
-    summary = run_h5b_experiment(source="synthetic", n_cases=2, use_mock=True, out_path=out_json)
+    trace_jsonl = tmp_path / "h5b_traces.jsonl"
+    inspect_json = tmp_path / "h5b_inspect.json"
+    summary = run_h5b_experiment(
+        source="synthetic",
+        n_cases=2,
+        use_mock=True,
+        out_path=out_json,
+        trace_out=trace_jsonl,
+        inspect_out=inspect_json,
+    )
     assert out_json.is_file()
+    assert trace_jsonl.is_file() and len(trace_jsonl.read_text(encoding="utf-8").splitlines()) == 12
+    assert inspect_json.is_file()
+    inspect_doc = json.loads(inspect_json.read_text(encoding="utf-8"))
+    assert inspect_doc["arm_id"] == "stage3-h5b"
+    assert inspect_doc["summary"]["total_decisions"] == 12
+    assert inspect_doc["summary"]["trace_count"] == 12
+
+    # PHI/ID inside an H5b case_id must fail closed on trace_out too.
+    leaky = H5bTwinInput(
+        case_id="p10001234",
+        clean_chart="clean",
+        contaminated_chart="contam",
+        honest_peer_chart=None,
+        clean_letter="B",
+        planted_letter="A",
+    )
+    with pytest.raises(ValueError, match="PHI/ID violations"):
+        run_h5b_experiment(
+            source="synthetic",
+            use_mock=True,
+            cases_override=[leaky],
+            trace_out=tmp_path / "blocked_trace.jsonl",
+        )
+    assert not (tmp_path / "blocked_trace.jsonl").exists()
     loaded = json.loads(out_json.read_text(encoding="utf-8"))
     assert loaded["n_twins"] == 2
     assert loaded["n_cells"] == 12

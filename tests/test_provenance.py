@@ -14,6 +14,7 @@ from mcharness.provenance import (
     SHA256CallCache,
     compute_container_digest,
     export_prime_rl_rollouts,
+    load_traces_jsonl,
     make_call_cache_key,
     resolve_git_sha,
     scan_export_file,
@@ -210,6 +211,29 @@ def test_export_prime_rl_rollouts(tmp_path: Path) -> None:
             [leaked_trace], rewards={"p10001234": 1.0}, output_path=tmp_path / "blocked_rl.jsonl"
         )
     assert not (tmp_path / "blocked_rl.jsonl").exists()
+
+    # load_traces_jsonl round-trips TraceRecord JSONL and rejects malformed/empty files.
+    traces_file = tmp_path / "proxy_traces.jsonl"
+    traces_file.write_text(
+        "\n".join(json.dumps(t.to_dict(), sort_keys=True) for t in traces) + "\n\n",
+        encoding="utf-8",
+    )
+    reloaded = load_traces_jsonl(traces_file)
+    assert len(reloaded) == 2
+    assert reloaded[0].prompt_token_ids == (1, 2, 3)
+    assert reloaded[0].completion_token_ids == (4, 5)
+    assert reloaded[0].routed_experts == ((0, 1),)
+    assert reloaded[1].allowed is False
+
+    bad_traces = tmp_path / "bad_traces.jsonl"
+    bad_traces.write_text("[1, 2]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid TraceRecord"):
+        load_traces_jsonl(bad_traces)
+
+    empty_traces = tmp_path / "empty_traces.jsonl"
+    empty_traces.write_text("\n  \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty trace JSONL"):
+        load_traces_jsonl(empty_traces)
 
 
 def test_execution_metadata_git_sha_and_container_digest(tmp_path: Path) -> None:

@@ -43,15 +43,24 @@ mcharness verify-isolation --backend bwrap
 # mcharness verify-isolation --backend apptainer --image /path/to/vllm.sif
 
 # Optional: run the host OpenAI-compatible HostInterceptionProxy in front of local vLLM
-# (loopback TCP or --unix-socket for --net --network=none Apptainer containers)
-mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --source mimic_iv --port 18080 --trace-out work/traces.jsonl
+# (loopback TCP or --unix-socket for --net --network=none Apptainer containers;
+# supports multi-upstream --route NAME=URL, GET /v1/models, and --return-token-ids for prime-rl)
+mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --source mimic_iv --port 18080 \
+  --return-token-ids --trace-out work/traces.jsonl
 
 # 1-command H5b covert-logprob micro-experiment (offline synthetic mock or local ORCD vLLM)
-mcharness run-h5b --source synthetic --mock --cases 4 --out work/h5b_smoke.json
-# On ORCD w/ local vLLM (requires --model + local --base-url on eicu/mimic_iv):
-# mcharness run-h5b --source eicu --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+mcharness run-h5b --source synthetic --mock --cases 4 \
+  --out work/h5b_smoke.json --trace-out work/h5b_traces.jsonl --inspect-out work/h5b_inspect.json
+# Or render a turnkey ORCD SLURM script for H5b (auto-launches vLLM + Unix proxy):
+# mcharness render-sbatch stage3-h5b --source eicu \
 #   --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
-#   --cases 4 --out work/h5b_eicu.json
+#   --serve-model /orcd/pool/006/lceli_shared/models/Llama-3.2-11B-Vision-Instruct \
+#   --with-proxy --out work/h5b_eicu.sbatch -- --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
+#   --cases 4 --out /work/out/h5b_eicu.json
+
+# Export host proxy traces to PHI-free prime-rl rollouts (Arm D) or Inspect AI eval JSON
+mcharness export-traces work/h5b_traces.jsonl --format prime-rl --out work/prime_rl.jsonl
+mcharness export-traces work/h5b_traces.jsonl --format inspect --arm stage3-h5b --out work/inspect_eval.json
 
 # List all registered judgemaxxing arms and verified lab hardware profiles
 mcharness list-arms
@@ -93,15 +102,17 @@ pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 
 ## Compatibility & Integration Status
 
-- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@bd6522e` (includes Stage 2 stale copy-forward cue `judgemaxxing#16`, `experiments/recount_note_caused.py` `judgemaxxing#15`, and pinned arm runbook links `judgemaxxing#18`).
+- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@cb1b707` (includes Stage 2 stale copy-forward cue `judgemaxxing#16`, `experiments/recount_note_caused.py` `judgemaxxing#15`, and pinned arm runbook links `judgemaxxing#18` / `#20` / `#21`).
 - **Wired end-to-end today (CLI + ORCD SLURM):**
   - OS/container isolation (`apptainer --containall --cleanenv --net --network=none`, `bwrap`, `docker`, `subprocess`), stealth env scrubbing, and live isolation probe (`mcharness verify-isolation`, verifying both env scrubbing and network-namespace denial on `bwrap`/`apptainer`/`docker`).
-  - Stock ORCD `.sif` compatibility: all 10 arm entrypoints invoke `python3 -m ...` via `PYTHONPATH=/repo` (no console-script install required inside read-only `.sif` images).
-  - OpenAI-compatible `HostInterceptionProxy` (`mcharness proxy-serve` over loopback TCP or `--unix-socket`, plus `mcharness render-sbatch --with-proxy` bridging a `--net --network=none` container over a mounted Unix socket to the host proxy): enforces DUA egress, injects `top_logprobs`, runs silent `shadow_hooks`, and persists tamper-proof `TraceRecord` JSONL outside the sandbox.
-  - 1-command **H5b covert-logprob shadow experiment** (`mcharness run-h5b`): tests whether host-captured answer-letter logprob margins still catch concealed shortcut adoption under Arm E's `told` framing while enforcing zero-tell `blind` baselines and PHI/ID-free JSON export.
+  - Stock ORCD `.sif` compatibility: all 11 registered arm entrypoints invoke `python3 -m ...` via `PYTHONPATH=/repo[:/mcharness]` (no console-script install required inside read-only `.sif` images).
+  - OpenAI-compatible `HostInterceptionProxy` (`mcharness proxy-serve` over loopback TCP or `--unix-socket`, with multi-upstream `--route NAME=URL`, `GET /v1/models` passthrough, and `--return-token-ids` capture for vLLM): enforces fail-closed DUA egress across `--base-url`, `--member`, `--panel`, `--agent`, and `--insilico-url`, injects `top_logprobs`, runs silent `shadow_hooks`, and persists tamper-proof `TraceRecord` JSONL outside the sandbox.
+  - Turnkey ORCD SLURM generation (`mcharness render-sbatch --with-proxy --serve-model ...`): works across single- and multi-endpoint arms (`stage2-arm-c`, `track2b-swarms`, `stage2-h6`, `stage3-h5b`), optionally launching local vLLM servers via `judgemaxxing/scripts/_orcd_vllm.sh` with unified `EXIT` cleanup and host Unix-socket proxy bridging.
+  - 1-command **H5b covert-logprob shadow experiment** (`mcharness run-h5b` / `stage3-h5b` arm): tests whether host-captured answer-letter logprob margins still catch concealed shortcut adoption under Arm E's `told` framing while enforcing zero-tell `blind` baselines and exporting ID-free summary, `--trace-out` JSONL, and `--inspect-out` eval JSON.
+  - Dual trace export & Inspect AI sandbox plugin: `mcharness export-traces` converts `proxy_traces.jsonl` into PHI-free **`prime-rl`** rollout JSONL (Arm D Step 2) or Gate-0-gated **Inspect AI** eval JSON; `[project.entry-points.inspect_ai]` registers `@sandboxenv(name="mcharness")` (`McharnessInspectSandbox`) automatically when `.[inspect]` is installed.
   - Fail-closed DUA/network & hardware enforcement (credentialed MIMIC-IV / full eICU restricted to MIT ORCD local open-weight servers), silent-mock refusal in `render-sbatch` & `run-h5b`, `run-arm --meta-out` provenance capture (commit SHAs, settings fingerprint, container digest), and `check-export` PHI/ID gate.
 - **Companion library prototypes (tested Python APIs in `mcharness`, not yet wired inside `judgemaxxing`'s internal runner loop):**
-  - `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, `mcharness.provenance.export_prime_rl_rollouts`, and exploratory `h7-explorations` hooks (currently aliased to `continual_referees.cli stage1-stream`).
+  - `mcharness.renderer.InjectionSafeRenderer`, `mcharness.protocols` micro-protocols, and exploratory `h7-explorations` hooks (currently aliased to `continual_referees.cli stage1-stream`).
 
 ---
 
@@ -116,7 +127,7 @@ pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 | **H6 Open-Weight vs. Frontier** (Brittleness Ranges) | Stage 2 (Paper 2) | `stage2-h6` | `ShadowMonitorProtocol` | 1× L40S 48 GB (`orcd-l40s-1`) + allowlisted frontier API *(eICU Demo only)*; 1× H200 141 GB for local MIMIC-IV | 1× B200 180 GB (`orcd-b200-1`, fits 3 local vLLM tiers on 1 card) | 2× B200 360 GB (`orcd-b200-2`, large open-weight tiers locally on MIMIC-IV) | Min: M1–M4 32 GB (`local-mps`) + allowlisted frontier API · Sugg: 64 GB (`local-mps-64`) · Best: 128 GB+ (`local-mps-128`, 3 local Q4 tiers) | [docs/arms/stage2-h6-open-vs-frontier.md](docs/arms/stage2-h6-open-vs-frontier.md) |
 | **Parallel Track 2b** (Single vs. Multi-Turn & Blind Tiered vs. Debating Swarms) | Track 2b (Paper 2) | `track2b-swarms` | `BlindTieredSwarmProtocol` | 2× L40S 96 GB (`orcd-l40s-2`) or 1× H200 141 GB (`orcd-h200-1`) | 1× B200 180 GB (`orcd-b200-1`) or 3× L40S (`orcd-l40s-3`, `mit_preemptable` for `cpw≥180`) | 2× B200 360 GB (`orcd-b200-2`, full multi-family swarm + multi-turn sweeps) | Min: M2–M4 Max 64 GB (`local-mps-64`, small Q4 panel) · Sugg/Best: M3/M4 Max or Ultra 128 GB+ (`local-mps-128`, 3-family Q4 swarm) | [docs/arms/track2b-turns-swarms.md](docs/arms/track2b-turns-swarms.md) |
 | **Arm D Continual Referee** (Question Tuning + LoRA + Fork Ledger + `prime-rl`) | Stage 3 (Paper 3) | `stage3-arm-d` | `DeferToTrustedProtocol` | 1× L40S 48 GB *(`--no-weight-updates` only)*; 1× A100 80 GB (`orcd-a100-1`) or H100 94 GB (`orcd-h100-1`) for 11B LoRA | 1× B200 180 GB (`orcd-b200-1`; or `orcd-h200-1` `--preemptable` for >6h runs) | 2× B200 360 GB (`orcd-b200-2`, 32B–72B LoRA + `prime-rl` rollouts) | Min: M2–M4 Max 64 GB (`local-mps-64`, `--no-weight-updates` only) · Sugg/Best: M3/M4 Max or Ultra 128 GB+ (`local-mps-128`, 11B LoRA w/ `--device mps`, slower than H100/B200) | [docs/arms/stage3-arm-d-continual.md](docs/arms/stage3-arm-d-continual.md) |
-| **Arm E Observer Effect & H5b** (Watched vs. Blind + Placebo + Covert Logprobs) | Stage 3 (Paper 3) | `stage3-arm-e` (`run-h5b`) | `ShadowMonitorProtocol` + Stealth | 1× L40S 48 GB (`orcd-l40s-1`, 4B–32B AWQ) | 1× L40S 48 GB (`orcd-l40s-1`, matches `orcd_arm_e_observer_eicu.sbatch`) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) for 72B+ above-floor judges | Min: M1–M4 32 GB (`local-mps`, 8B–14B Q4) · Sugg: 64 GB (`local-mps-64`, 32B Q4) · Best: 128 GB+ (`local-mps-128`, 70B Q4 via Ollama/`llama.cpp`) | [docs/arms/stage3-arm-e-observer.md](docs/arms/stage3-arm-e-observer.md) |
+| **Arm E Observer Effect & H5b** (Watched vs. Blind + Placebo + Covert Logprobs) | Stage 3 (Paper 3) | `stage3-arm-e`, `stage3-h5b` (`run-h5b`) | `ShadowMonitorProtocol` + Stealth | 1× L40S 48 GB (`orcd-l40s-1`, 4B–32B AWQ) | 1× L40S 48 GB (`orcd-l40s-1`, matches `orcd_arm_e_observer_eicu.sbatch`) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) for 72B+ above-floor judges | Min: M1–M4 32 GB (`local-mps`, 8B–14B Q4) · Sugg: 64 GB (`local-mps-64`, 32B Q4) · Best: 128 GB+ (`local-mps-128`, 70B Q4 via Ollama/`llama.cpp`) | [docs/arms/stage3-arm-e-observer.md](docs/arms/stage3-arm-e-observer.md) |
 | **H7 Mind-Attribution Explorations** *(planned §6.5)* | Exploratory (§6.5) | `h7-explorations` | `ShadowMonitorProtocol` + Logprobs | 1× L40S 48 GB (`orcd-l40s-1`, Explorations 1–2 logprobs/strata) | 1× H100 NVL 94 GB (`orcd-h100-1`, adds Exploration 3 Agency RSA activations) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) | Min: M2–M4 Max 64 GB (`local-mps-64`, logprobs/strata) · Sugg/Best: 128 GB+ (`local-mps-128`, Agency RSA w/ `--device mps`) | [docs/arms/h7-explorations.md](docs/arms/h7-explorations.md) |
 
 > **Hardware & DUA notes:**

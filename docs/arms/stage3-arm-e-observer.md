@@ -60,7 +60,16 @@ sbatch work/arm_e_observer.sbatch
 # 1-command H5b covert-logprob micro-experiment (4 Window-0 rigged twins):
 mcharness run-h5b --source eicu --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
   --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
-  --cases 4 --out work/out/h5b_eicu_summary.json
+  --cases 4 --out work/out/h5b_eicu_summary.json \
+  --trace-out work/out/h5b_traces.jsonl --inspect-out work/out/h5b_inspect.json
+
+# Or generate a turnkey isolated ORCD SLURM script for H5b (launches vLLM + Unix proxy):
+mcharness render-sbatch stage3-h5b --source eicu \
+  --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
+  --serve-model /orcd/pool/006/lceli_shared/models/Llama-3.2-11B-Vision-Instruct \
+  --with-proxy --out work/h5b_eicu.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --cases 4 \
+  --out /work/out/h5b_eicu_summary.json --trace-out /work/out/h5b_traces.jsonl
 ```
 
 ---

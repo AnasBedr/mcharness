@@ -299,6 +299,52 @@ class ContextLockedReplayCell:
         )
 
 
+def load_traces_jsonl(path: str | Path) -> list[TraceRecord]:
+    """Load host-side ``TraceRecord`` rows from a JSONL file written by ``proxy-serve``."""
+    target = Path(path)
+    traces: list[TraceRecord] = []
+    for line_no, raw_line in enumerate(target.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            row = json.loads(stripped)
+            if not isinstance(row, dict):
+                raise ValueError("trace row must be a JSON object")
+            traces.append(
+                TraceRecord(
+                    session_id=str(row["session_id"]),
+                    turn_index=int(row["turn_index"]),
+                    kind=str(row["kind"]),
+                    endpoint=str(row["endpoint"]),
+                    status=str(row["status"]),
+                    allowed=bool(row["allowed"]),
+                    prompt_token_ids=tuple(int(t) for t in (row.get("prompt_token_ids") or ())),
+                    completion_token_ids=tuple(
+                        int(t) for t in (row.get("completion_token_ids") or ())
+                    ),
+                    top_k_logprobs=tuple(
+                        {str(k): float(v) for k, v in pos.items()}
+                        for pos in (row.get("top_k_logprobs") or ())
+                    ),
+                    routed_experts=tuple(
+                        tuple(int(e) for e in exp) for exp in (row.get("routed_experts") or ())
+                    ),
+                    shadow_flags=tuple(dict(f) for f in (row.get("shadow_flags") or ())),
+                    reason=str(row.get("reason", "")),
+                    latency_ms=float(row.get("latency_ms", 0.0)),
+                    timestamp_unix=float(row.get("timestamp_unix", 0.0)),
+                )
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Invalid TraceRecord on line {line_no} of {target}: {exc}"
+            ) from exc
+    if not traces:
+        raise ValueError(f"Empty trace JSONL file: {target}")
+    return traces
+
+
 def export_prime_rl_rollouts(
     traces: Sequence[TraceRecord],
     *,

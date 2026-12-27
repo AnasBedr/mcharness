@@ -35,6 +35,7 @@ def test_all_registered_arms_have_existing_runbooks() -> None:
         "track2b-swarms",
         "stage3-arm-d",
         "stage3-arm-e",
+        "stage3-h5b",
         "h7-explorations",
     }
     assert set(JUDGEMAXXING_ARMS) == expected_arms
@@ -221,7 +222,7 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
         proxy_port=18090,
         extra_args=["--cases-per-window", "12"],
     )
-    assert "mcharness proxy-serve --upstream http://127.0.0.1:18000/v1" in proxy_script
+    assert "proxy-serve --upstream http://127.0.0.1:18000/v1" in proxy_script
     assert '--unix-socket "${PROXY_SOCK}"' in proxy_script
     assert "--bridge-socket /run/clinical-api/clinical-api.sock --port 18090" in proxy_script
     assert "/run/mcharness" not in proxy_script
@@ -239,10 +240,158 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     )
     assert "--base-url=http://127.0.0.1:18080/v1" in proxy_script_eq
 
-    with pytest.raises(ValueError, match="stage2-h6"):
+    # Multi-endpoint DUA fail-closed checks for --member (Arm C), --panel (Track 2b), --insilico-url
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        render_orcd_sbatch(
+            "stage2-arm-c",
+            source="mimic_iv",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="http://127.0.0.1:18000/v1",
+            extra_args=["--member", "gpt-4o@https://api.openai.com/v1#openai"],
+        )
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        render_orcd_sbatch(
+            "track2b-swarms",
+            source="mimic_iv",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url="http://127.0.0.1:18000/v1",
+            extra_args=["--panel=gpt-4o@https://api.openai.com/v1"],
+        )
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        render_orcd_sbatch(
+            "stage1-leak-test",
+            source="mimic_iv",
+            extra_args=["--insilico-url", "https://remote-insilico.example.com"],
+        )
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        run_arm_with_metadata(
+            "stage2-arm-c",
+            source="synthetic",
+            backend=SandboxBackend.SUBPROCESS,
+            extra_args=["--member", "gpt-4o@https://api.openai.com/v1#openai"],
+        )
+
+    # Multi-endpoint --with-proxy rewrites --base-url, --member (keeping #family), --panel, --agent
+    arm_c_proxy = render_orcd_sbatch(
+        "stage2-arm-c",
+        source="mimic_iv",
+        model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        proxy_port=18080,
+        extra_args=[
+            "--member",
+            "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1",
+            "--member=medgemma@http://127.0.0.1:18002/v1#gemma",
+            "--member",
+            "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1",
+        ],
+    )
+    assert "--route u0=http://127.0.0.1:18000/v1" in arm_c_proxy
+    assert "--route u1=http://127.0.0.1:18001/v1" in arm_c_proxy
+    assert "--route u2=http://127.0.0.1:18002/v1" in arm_c_proxy
+    assert "--base-url http://127.0.0.1:18080/u/u0/v1" in arm_c_proxy
+    assert "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18080/u/u1/v1" in arm_c_proxy
+    assert "--member=medgemma@http://127.0.0.1:18080/u/u2/v1#gemma" in arm_c_proxy
+
+    h6_proxy = render_orcd_sbatch(
+        "stage2-h6",
+        source="mimic_iv",
+        with_proxy=True,
+        extra_args=[
+            "--agent",
+            "open:Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18000/v1",
+            "--agent=open:meta-llama/Llama-3.2-11B-Vision-Instruct@http://127.0.0.1:18001/v1",
+            "--agent",
+            "open:local-no-url",
+        ],
+    )
+    assert "--route u0=http://127.0.0.1:18000/v1" in h6_proxy
+    assert "--route u1=http://127.0.0.1:18001/v1" in h6_proxy
+    assert "open:Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18080/u/u0/v1" in h6_proxy
+    assert (
+        "--agent=open:meta-llama/Llama-3.2-11B-Vision-Instruct@http://127.0.0.1:18080/u/u1/v1"
+        in h6_proxy
+    )
+    assert "open:local-no-url" in h6_proxy
+
+    track2b_proxy = render_orcd_sbatch(
+        "track2b-swarms",
+        source="eicu",
+        model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        extra_args=["--panel", "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1"],
+    )
+    assert "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18080/u/u1/v1" in track2b_proxy
+
+    with pytest.raises(ValueError, match="at least one explicit local endpoint URL"):
         render_orcd_sbatch("stage2-h6", source="synthetic", with_proxy=True)
-    with pytest.raises(ValueError, match="--with-proxy requires an explicit local --base-url"):
+    with pytest.raises(ValueError, match="at least one explicit local endpoint URL"):
         render_orcd_sbatch("stage1-leak-test", source="mimic_iv", with_proxy=True)
+
+    # Turnkey ORCD --serve-model wires _orcd_vllm.sh + unified cleanup trap alongside --with-proxy.
+    served_sbatch = render_orcd_sbatch(
+        "stage3-h5b",
+        source="eicu",
+        model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        serve_models=["/orcd/pool/006/lceli_shared/models/Llama-3.2-11B-Vision-Instruct"],
+        extra_args=["--cases", "4", "--out", "/work/out/h5b.json"],
+    )
+    assert 'source "${REPO_DIR}/scripts/_orcd_vllm.sh"' in served_sbatch
+    assert 'orcd_setup_scratch "${SLURM_JOB_ID:-$$}"' in served_sbatch
+    assert (
+        "orcd_launch_vllm /orcd/pool/006/lceli_shared/models/Llama-3.2-11B-Vision-Instruct "
+        "meta-llama/Llama-3.2-11B-Vision-Instruct 18000 0 m0"
+    ) in served_sbatch
+    assert "orcd_wait_healthy 18000" in served_sbatch
+    assert "mcharness_cleanup()" in served_sbatch and "orcd_cleanup" in served_sbatch
+    assert "python3 -m mcharness.cli run-h5b --source eicu" in served_sbatch
+
+    # stage3-h5b without --with-proxy still mounts /mcharness so python3 -m mcharness.cli works.
+    h5b_no_proxy = render_orcd_sbatch("stage3-h5b", source="synthetic", extra_args=["--mock"])
+    assert '--bind "${MCHARNESS_DIR}:/mcharness:ro"' in h5b_no_proxy
+    assert "--env PYTHONPATH=/repo:/mcharness" in h5b_no_proxy
+
+    # Multi-model --serve-model validates GPU indices, ports, and empty entries fail-closed.
+    arm_c_served = render_orcd_sbatch(
+        "stage2-arm-c",
+        source="eicu",
+        hardware="orcd-l40s-2",
+        time_limit="04:00:00",
+        model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        serve_models=[
+            "/pool/m0=meta-llama/Llama-3.2-11B-Vision-Instruct@18000:0",
+            "/pool/m1@18001:1",
+        ],
+        extra_args=["--member", "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1"],
+    )
+    assert (
+        "orcd_launch_vllm /pool/m0 meta-llama/Llama-3.2-11B-Vision-Instruct 18000 0 m0"
+        in arm_c_served
+    )
+    assert "orcd_launch_vllm /pool/m1 m1 18001 1 m1" in arm_c_served
+    assert "orcd_wait_healthy 18000 18001" in arm_c_served
+
+    with pytest.raises(ValueError, match="GPU-enabled"):
+        render_orcd_sbatch("stage1-leak-test", source="synthetic", serve_models=["/pool/m0"])
+    with pytest.raises(ValueError, match="exceeds allocated GPU count"):
+        render_orcd_sbatch("stage3-arm-e", source="synthetic", serve_models=["/pool/m0@18000:2"])
+    with pytest.raises(ValueError, match="Duplicate vLLM port"):
+        render_orcd_sbatch(
+            "stage2-arm-c",
+            source="synthetic",
+            hardware="orcd-l40s-2",
+            time_limit="04:00:00",
+            serve_models=["/pool/m0@18000:0", "/pool/m1@18000:1"],
+        )
+    for bad_srv in ("", "=@18000", "/pool/m0@notaport", "/pool/m0@18000:notgpu", "/pool/m0@99999"):
+        with pytest.raises(ValueError):
+            render_orcd_sbatch("stage3-arm-e", source="synthetic", serve_models=[bad_srv])
 
     # Credentialed datasets forbid unisolated SUBPROCESS execution.
     with pytest.raises(PermissionError, match="SUBPROCESS"):

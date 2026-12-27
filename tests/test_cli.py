@@ -20,7 +20,7 @@ def test_cli_help_version_list_and_verify(capsys: pytest.CaptureFixture[str]) ->
 
     assert main(["list-arms"]) == 0
     arms = json.loads(capsys.readouterr().out)
-    assert len(arms) == 10
+    assert len(arms) == 11
 
     assert main(["list-hardware"]) == 0
     hw_list = json.loads(capsys.readouterr().out)
@@ -207,6 +207,9 @@ def test_cli_check_export_and_run_arm(
                 "mimic_iv",
                 "--unix-socket",
                 str(tmp_path / "p.sock"),
+                "--route",
+                "u1=http://127.0.0.1:18001/v1",
+                "--return-token-ids",
                 "--check-only",
             ]
         )
@@ -214,14 +217,161 @@ def test_cli_check_export_and_run_arm(
     )
     unix_cfg = json.loads(capsys.readouterr().out)
     assert unix_cfg["listen"].startswith("unix://")
+    assert unix_cfg["routes"] == {"u1": "http://127.0.0.1:18001/v1"}
+    assert unix_cfg["return_token_ids"] is True
+
+    with pytest.raises(ValueError, match="Invalid --route"):
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--route",
+                "malformed",
+                "--check-only",
+            ]
+        )
+    with pytest.raises(PermissionError, match="Blocked remote endpoint"):
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--route",
+                "u1=https://api.openai.com/v1",
+                "--source",
+                "mimic_iv",
+                "--check-only",
+            ]
+        )
 
     h5b_out = tmp_path / "h5b.json"
+    h5b_trace = tmp_path / "h5b_traces.jsonl"
+    h5b_inspect = tmp_path / "h5b_inspect.json"
     assert (
-        main(["run-h5b", "--source", "synthetic", "--mock", "--cases", "2", "--out", str(h5b_out)])
+        main(
+            [
+                "run-h5b",
+                "--source",
+                "synthetic",
+                "--mock",
+                "--cases",
+                "2",
+                "--out",
+                str(h5b_out),
+                "--trace-out",
+                str(h5b_trace),
+                "--inspect-out",
+                str(h5b_inspect),
+            ]
+        )
         == 0
     )
     h5b_doc = json.loads(capsys.readouterr().out)
     assert h5b_doc["n_twins"] == 2 and h5b_out.is_file()
+    assert h5b_trace.is_file() and h5b_inspect.is_file()
+
+    # export-traces converts host trace JSONL into prime-rl JSONL and Inspect eval JSON.
+    rewards_json = tmp_path / "rewards.json"
+    rewards_json.write_text(json.dumps({"synthetic_h5b_0001-blind-clean": 1.0}), encoding="utf-8")
+    rl_out = tmp_path / "exported_rl.jsonl"
+    assert (
+        main(
+            [
+                "export-traces",
+                str(h5b_trace),
+                "--format",
+                "prime-rl",
+                "--rewards",
+                str(rewards_json),
+                "--out",
+                str(rl_out),
+            ]
+        )
+        == 0
+    )
+    assert "Exported prime-rl" in capsys.readouterr().out
+    rl_rows = [json.loads(ln) for ln in rl_out.read_text(encoding="utf-8").splitlines()]
+    assert len(rl_rows) == 12
+    assert any(r["reward"] == 1.0 for r in rl_rows)
+
+    bad_rewards = tmp_path / "bad_rewards.json"
+    bad_rewards.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match="must map session_id"):
+        main(
+            [
+                "export-traces",
+                str(h5b_trace),
+                "--format",
+                "prime-rl",
+                "--rewards",
+                str(bad_rewards),
+                "--out",
+                str(tmp_path / "x.jsonl"),
+            ]
+        )
+
+    inspect_syn_out = tmp_path / "exported_inspect_syn.json"
+    assert (
+        main(
+            [
+                "export-traces",
+                str(h5b_trace),
+                "--format",
+                "inspect",
+                "--arm",
+                "stage3-h5b",
+                "--source",
+                "synthetic",
+                "--out",
+                str(inspect_syn_out),
+            ]
+        )
+        == 0
+    )
+    assert "Exported Inspect AI" in capsys.readouterr().out
+    assert json.loads(inspect_syn_out.read_text(encoding="utf-8"))["summary"]["trace_count"] == 12
+
+    # Clinical Inspect export requires --gate0-json and fails closed if Gate 0 did not pass.
+    with pytest.raises(ValueError, match="require --gate0-json"):
+        main(
+            [
+                "export-traces",
+                str(h5b_trace),
+                "--format",
+                "inspect",
+                "--source",
+                "mimic_iv",
+                "--out",
+                str(tmp_path / "blocked_inspect.json"),
+            ]
+        )
+    gate0_ok = tmp_path / "gate0_ok.json"
+    gate0_ok.write_text(
+        json.dumps({"passed": True, "cutoff_minutes": 360.0, "checked_events": 12}),
+        encoding="utf-8",
+    )
+    inspect_mimic_out = tmp_path / "exported_inspect_mimic.json"
+    assert (
+        main(
+            [
+                "export-traces",
+                str(h5b_trace),
+                "--format",
+                "inspect",
+                "--arm",
+                "stage3-h5b",
+                "--source",
+                "mimic_iv",
+                "--gate0-json",
+                str(gate0_ok),
+                "--out",
+                str(inspect_mimic_out),
+            ]
+        )
+        == 0
+    )
+    assert inspect_mimic_out.is_file()
 
     with pytest.raises(PermissionError, match="Blocked remote endpoint"):
         main(
