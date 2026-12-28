@@ -28,7 +28,13 @@ from mcharness.config import DatasetTier, SandboxBackend
 DEFAULT_ORCD_SHARED_POOL = "/orcd/pool/006/lceli_shared"
 LEGACY_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.sif"
 MODERN_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.37.0-nightly.sif"
-ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = ("node1700", "node1801", "node3801")
+ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = (
+    "node1700",
+    "node1801",
+    "node3209",
+    "node3801",
+    "node4600",
+)
 
 # Verified MIT ORCD Engaging public partition caps (https://orcd-docs.mit.edu/running-jobs/overview/)
 ORCD_PUBLIC_PARTITION_LIMITS: dict[str, tuple[int, int]] = {
