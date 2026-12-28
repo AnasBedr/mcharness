@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +24,8 @@ from mcharness.judgemaxxing import (
     run_arm_isolated,
     run_arm_with_metadata,
 )
+from mcharness.provenance import scan_export_file
+from mcharness.sandbox import SandboxExecResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -443,3 +449,143 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
         command_override=[sys.executable, "-c", "print('wrapper-ok')"],
     )
     assert res2.ok is True and res2.stdout.strip() == "wrapper-ok"
+
+
+def test_run_arm_with_proxy_subprocess_and_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Missing upstream endpoint fails closed when with_proxy=True.
+    with pytest.raises(ValueError, match="at least one explicit local endpoint URL"):
+        run_arm_with_metadata(
+            "stage1-leak-test",
+            source="synthetic",
+            backend=SandboxBackend.SUBPROCESS,
+            with_proxy=True,
+        )
+
+    class _StubVllm(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+            reply = {
+                "id": "chatcmpl-runarm",
+                "object": "chat.completion",
+                "model": body.get("model", "stub"),
+                "prompt_token_ids": [11, 22],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Final answer: A"},
+                        "token_ids": [33],
+                        "logprobs": {
+                            "content": [
+                                {
+                                    "token": "A",
+                                    "logprob": -0.1,
+                                    "top_logprobs": [{"token": "A", "logprob": -0.1}],
+                                }
+                            ]
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+            }
+            raw = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _StubVllm)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t.start()
+    try:
+        upstream = f"http://127.0.0.1:{port}/v1"
+        trace_file = tmp_path / "run_arm_traces.jsonl"
+        client_code = (
+            "import json, sys, urllib.request; "
+            "url = sys.argv[sys.argv.index('--base-url') + 1] + '/chat/completions'; "
+            "req = urllib.request.Request(url, data=json.dumps("
+            "{'model': 'stub', 'messages': [{'role': 'user', 'content': 'hi'}]}).encode(), "
+            "headers={'Content-Type': 'application/json', 'X-Session-Id': 'run-arm-s1'}, "
+            "method='POST'); "
+            "resp = json.loads(urllib.request.urlopen(req, timeout=5).read().decode()); "
+            "print(resp['choices'][0]['message']['content'])"
+        )
+        res, meta = run_arm_with_metadata(
+            "stage3-arm-e",
+            source="synthetic",
+            backend=SandboxBackend.SUBPROCESS,
+            extra_args=["--base-url", upstream],
+            command_override=[sys.executable, "-c", client_code, "--base-url", upstream],
+            with_proxy=True,
+            proxy_port=0,
+            trace_out=str(trace_file),
+            return_token_ids=True,
+        )
+        assert res.ok is True and res.stdout.strip() == "Final answer: A"
+        assert meta.returncode == 0
+        rows = [json.loads(ln) for ln in trace_file.read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1
+        assert rows[0]["session_id"] == "run-arm-s1"
+        assert rows[0]["prompt_token_ids"] == [11, 22]
+        assert rows[0]["completion_token_ids"] == [33]
+        assert scan_export_file(trace_file) == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+    # Non-subprocess (bwrap) --with-proxy mounts neutral /run/clinical-api + /mcharness:ro
+    # and wraps the inner command with LocalHttpToUnixBridge + multi-endpoint rewrites.
+    captured: dict[str, Any] = {}
+
+    def _fake_run(
+        self: Any,
+        command: list[str],
+        *,
+        proxy_socket: str | None = None,
+        workdir: str | None = None,
+        timeout: int | None = None,
+        source_env: Any = None,
+    ) -> SandboxExecResult:
+        del proxy_socket, workdir, timeout, source_env
+        captured["profile"] = self.profile
+        captured["command"] = list(command)
+        return SandboxExecResult(
+            argv=tuple(command),
+            returncode=0,
+            stdout="ok",
+            stderr="",
+            duration_seconds=0.01,
+            backend=self.profile.backend,
+        )
+
+    monkeypatch.setattr("mcharness.judgemaxxing.SandboxRunner.run", _fake_run)
+    res_bw, _ = run_arm_with_metadata(
+        "stage2-arm-c",
+        source="synthetic",
+        backend=SandboxBackend.BWRAP,
+        extra_args=[
+            "--base-url",
+            "http://127.0.0.1:18000/v1",
+            "--member",
+            "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18001/v1",
+        ],
+        with_proxy=True,
+        proxy_port=0,
+    )
+    assert res_bw.ok is True
+    mount_targets = {m.sandbox_path: m.read_only for m in captured["profile"].mounts}
+    assert mount_targets["/run/clinical-api"] is False
+    assert mount_targets["/mcharness"] is True
+    assert dict(captured["profile"].extra_env)["PYTHONPATH"].endswith("/mcharness")
+    shell_cmd = captured["command"][2]
+    assert "--bridge-socket /run/clinical-api/clinical-api.sock --port 18080" in shell_cmd
+    assert "--base-url http://127.0.0.1:18080/u/u0/v1" in shell_cmd
+    assert "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18080/u/u1/v1" in shell_cmd

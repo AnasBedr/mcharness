@@ -9,8 +9,9 @@ Critical Data hardware target (primary + preemptable/off-SLURM fallbacks).
 from __future__ import annotations
 
 import shlex
+import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -41,6 +42,7 @@ from mcharness.provenance import (
     resolve_git_sha,
     write_id_free_json,
 )
+from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
@@ -589,6 +591,40 @@ def _rewrite_endpoint_flags(
     return out
 
 
+def _build_proxy_url_map(
+    model_upstreams: Sequence[str], proxy_port: int
+) -> tuple[str, list[tuple[str, str]], dict[str, str]]:
+    """Build primary upstream, named routes, and rewrite map for ``--with-proxy``."""
+    primary = model_upstreams[0]
+    if len(model_upstreams) == 1:
+        return primary, [], {primary: f"http://127.0.0.1:{proxy_port}/v1"}
+    routes: list[tuple[str, str]] = []
+    url_map: dict[str, str] = {}
+    for idx, upstream_url in enumerate(model_upstreams):
+        route_id = f"u{idx}"
+        routes.append((route_id, upstream_url))
+        url_map[upstream_url] = f"http://127.0.0.1:{proxy_port}/u/{route_id}/v1"
+    return primary, routes, url_map
+
+
+def _build_in_container_bridge_command(inner_cmd: str, proxy_port: int) -> str:
+    """Build shell command launching loopback->Unix bridge + readiness poll + inner arm."""
+    probe_py = (
+        f"import socket; socket.create_connection(('127.0.0.1', {proxy_port}), 0.2).close()"
+    )
+    wait_bridge = (
+        f'for _ in $(seq 1 100); do python3 -c "{probe_py}" 2>/dev/null && break; '
+        f'sleep 0.1; done; python3 -c "{probe_py}"'
+    )
+    return (
+        "python3 -m mcharness.proxy "
+        "--bridge-socket /run/clinical-api/clinical-api.sock "
+        f"--port {proxy_port} & BRIDGE_PID=$!; "
+        'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
+        f"{wait_bridge}; {inner_cmd}"
+    )
+
+
 def validate_arm_endpoints(profile: IsolationProfile, extra_args: Sequence[str]) -> list[str]:
     """Fail closed if ANY endpoint flag in ``extra_args`` violates ``profile`` DUA rules.
 
@@ -793,15 +829,9 @@ def render_orcd_sbatch(
                 "--with-proxy requires at least one explicit local endpoint URL "
                 "(--base-url, --member, --panel, or --agent)."
             )
-        proxy_primary_upstream = model_upstreams[0]
-        if len(model_upstreams) == 1:
-            url_map = {model_upstreams[0]: f"http://127.0.0.1:{proxy_port}/v1"}
-        else:
-            url_map = {}
-            for idx, upstream_url in enumerate(model_upstreams):
-                route_id = f"u{idx}"
-                proxy_routes.append((route_id, upstream_url))
-                url_map[upstream_url] = f"http://127.0.0.1:{proxy_port}/u/{route_id}/v1"
+        proxy_primary_upstream, proxy_routes, url_map = _build_proxy_url_map(
+            model_upstreams, proxy_port
+        )
         combined_extra = _rewrite_endpoint_flags(combined_extra, url_map)
 
     eff_partition = partition or hw.partition or "mit_normal"
@@ -910,13 +940,6 @@ def render_orcd_sbatch(
         sbatch_lines.append(f"orcd_wait_healthy {ports_str}")
 
     if with_proxy and proxy_primary_upstream is not None:
-        probe_py = (
-            f"import socket; socket.create_connection(('127.0.0.1', {proxy_port}), 0.2).close()"
-        )
-        wait_bridge = (
-            f'for _ in $(seq 1 100); do python3 -c "{probe_py}" 2>/dev/null && break; '
-            f'sleep 0.1; done; python3 -c "{probe_py}"'
-        )
         route_flags = "".join(
             f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
         )
@@ -965,13 +988,7 @@ def render_orcd_sbatch(
                 '  "${VLLM_SIF}" \\',
                 (
                     "  bash -lc "
-                    + shlex.quote(
-                        "python3 -m mcharness.proxy "
-                        "--bridge-socket /run/clinical-api/clinical-api.sock "
-                        f"--port {proxy_port} & BRIDGE_PID=$!; "
-                        'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
-                        f"{wait_bridge}; {inner_cmd}"
-                    )
+                    + shlex.quote(_build_in_container_bridge_command(inner_cmd, proxy_port))
                 ),
                 "",
             ]
@@ -1018,8 +1035,20 @@ def run_arm_with_metadata(
     workdir: str | None = None,
     timeout: int = 60,
     meta_out: str | None = None,
+    with_proxy: bool = False,
+    proxy_port: int = 18080,
+    trace_out: str | None = None,
+    return_token_ids: bool = False,
+    top_logprobs: int = 5,
 ) -> tuple[SandboxExecResult, ExecutionMetadata]:
-    """Execute a judgemaxxing arm inside ``SandboxRunner`` and capture provenance."""
+    """Execute a judgemaxxing arm inside ``SandboxRunner`` and capture provenance.
+
+    When ``with_proxy=True``, launches a host-side ``HostInterceptionProxy``
+    (loopback HTTP for ``SUBPROCESS``; Unix domain socket + in-sandbox
+    ``LocalHttpToUnixBridge`` for ``bwrap``/``docker``/``apptainer``), rewrites
+    all model endpoint flags (``--base-url``, ``--member``, ``--panel``,
+    ``--agent``), and records tamper-proof ``TraceRecord`` JSONL to ``trace_out``.
+    """
     tier = dataset_tier_for_source(source)
     if backend is None:
         effective_backend = (
@@ -1039,13 +1068,85 @@ def run_arm_with_metadata(
     profile = build_arm_profile(
         arm_id, source=source, backend=effective_backend, hardware=hardware
     )
-    validate_arm_endpoints(profile, extra_args)
-    cmd = (
-        list(command_override)
-        if command_override is not None
-        else build_arm_command(arm_id, source=source, extra_args=extra_args)
-    )
-    result = SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
+    model_upstreams = validate_arm_endpoints(profile, extra_args)
+    if with_proxy:
+        if not model_upstreams:
+            raise ValueError(
+                "--with-proxy requires at least one explicit local endpoint URL "
+                "(--base-url, --member, --panel, or --agent)."
+            )
+        primary = model_upstreams[0]
+        upstream_fn = make_openai_http_upstream(
+            primary,
+            inject_top_logprobs=top_logprobs or None,
+            inject_return_token_ids=return_token_ids,
+        )
+        with HostInterceptionProxy(profile, upstream=upstream_fn) as proxy:
+            if profile.backend is SandboxBackend.SUBPROCESS:
+                _, routes_preview, _ = _build_proxy_url_map(model_upstreams, proxy_port)
+                _, bound_port = proxy.start_http_server(
+                    "127.0.0.1",
+                    proxy_port,
+                    upstream_base_url=primary,
+                    trace_out=trace_out,
+                    routes=dict(routes_preview),
+                    inject_top_logprobs=top_logprobs or None,
+                    inject_return_token_ids=return_token_ids,
+                )
+                _, _, url_map = _build_proxy_url_map(model_upstreams, bound_port)
+                rewritten_extra = _rewrite_endpoint_flags(extra_args, url_map)
+                cmd = (
+                    _rewrite_endpoint_flags(command_override, url_map)
+                    if command_override is not None
+                    else build_arm_command(arm_id, source=source, extra_args=rewritten_extra)
+                )
+                result = SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
+            else:
+                effective_port = 18080 if proxy_port == 0 else proxy_port
+                _, proxy_routes, url_map = _build_proxy_url_map(model_upstreams, effective_port)
+                rewritten_extra = _rewrite_endpoint_flags(extra_args, url_map)
+                inner = (
+                    _rewrite_endpoint_flags(command_override, url_map)
+                    if command_override is not None
+                    else build_arm_command(arm_id, source=source, extra_args=rewritten_extra)
+                )
+                with tempfile.TemporaryDirectory(prefix="mcharness_proxy_") as sock_dir:
+                    proxy.start_unix_http_server(
+                        Path(sock_dir) / "clinical-api.sock",
+                        upstream_base_url=primary,
+                        trace_out=trace_out,
+                        routes=dict(proxy_routes),
+                        inject_top_logprobs=top_logprobs or None,
+                        inject_return_token_ids=return_token_ids,
+                    )
+                    mcharness_root = str(Path(__file__).resolve().parents[1])
+                    existing_py = dict(profile.extra_env).get("PYTHONPATH", "")
+                    new_py = f"{existing_py}:/mcharness" if existing_py else "/mcharness"
+                    other_env = tuple((k, v) for k, v in profile.extra_env if k != "PYTHONPATH")
+                    exec_profile = replace(
+                        profile,
+                        mounts=(
+                            *profile.mounts,
+                            MountSpec(sock_dir, "/run/clinical-api", read_only=False),
+                            MountSpec(mcharness_root, "/mcharness", read_only=True),
+                        ),
+                        extra_env=(*other_env, ("PYTHONPATH", new_py)),
+                    )
+                    wrapped_cmd = [
+                        "bash",
+                        "-lc",
+                        _build_in_container_bridge_command(shlex.join(inner), effective_port),
+                    ]
+                    result = SandboxRunner(exec_profile).run(
+                        wrapped_cmd, workdir=workdir, timeout=timeout
+                    )
+    else:
+        cmd = (
+            list(command_override)
+            if command_override is not None
+            else build_arm_command(arm_id, source=source, extra_args=extra_args)
+        )
+        result = SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
     meta = ExecutionMetadata(
         arm_id=arm_id,
         source=source,
@@ -1053,7 +1154,12 @@ def run_arm_with_metadata(
         backend=profile.backend.value,
         hardware_profile=str(profile.metadata.get("hardware_profile", "")),
         settings_fingerprint=settings_fingerprint(
-            {**profile.to_dict(), "extra_args": list(extra_args)}
+            {
+                **profile.to_dict(),
+                "extra_args": list(extra_args),
+                "with_proxy": with_proxy,
+                "return_token_ids": return_token_ids,
+            }
         ),
         mcharness_sha=resolve_git_sha(),
         target_repo_sha=resolve_git_sha(workdir) if workdir else resolve_git_sha(),

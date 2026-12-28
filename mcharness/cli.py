@@ -139,6 +139,27 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to write ID-free execution provenance JSON.",
     )
+    p_run.add_argument(
+        "--with-proxy",
+        action="store_true",
+        help="Run HostInterceptionProxy (loopback on subprocess; Unix socket on containers).",
+    )
+    p_run.add_argument(
+        "--proxy-port",
+        type=int,
+        default=18080,
+        help="Proxy bind port when --with-proxy is set (0 selects an ephemeral loopback port).",
+    )
+    p_run.add_argument(
+        "--trace-out",
+        default=None,
+        help="Optional host-side TraceRecord JSONL path when --with-proxy is set.",
+    )
+    p_run.add_argument(
+        "--return-token-ids",
+        action="store_true",
+        help="Inject return_token_ids=True on upstream calls when --with-proxy is set.",
+    )
 
     sub.add_parser(
         "list-backends", help="Report available isolation backend binaries on this host."
@@ -378,6 +399,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             workdir=args.workdir,
             timeout=args.timeout,
             meta_out=args.meta_out,
+            with_proxy=args.with_proxy,
+            proxy_port=args.proxy_port,
+            trace_out=args.trace_out,
+            return_token_ids=args.return_token_ids,
         )
         if result.stdout:
             sys.stdout.write(result.stdout)
