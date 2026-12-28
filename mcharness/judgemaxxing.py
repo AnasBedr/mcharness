@@ -750,6 +750,7 @@ def render_orcd_sbatch(
     serve_models: Sequence[str] = (),
     python_overlay: str | None = None,
     return_token_ids: bool = False,
+    proxy_cache: str | None = None,
     extra_args: Sequence[str] = (),
 ) -> str:
     """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
@@ -944,6 +945,7 @@ def render_orcd_sbatch(
             f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
         )
         token_ids_flag = "--return-token-ids " if return_token_ids else ""
+        cache_flag = f"--cache {shlex.quote(proxy_cache)} " if proxy_cache else ""
         cleanup_body = (
             'kill "${PROXY_PID:-}" 2>/dev/null || true; rm -rf "${PROXY_SOCK_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
@@ -965,6 +967,7 @@ def render_orcd_sbatch(
                     f"--upstream {shlex.quote(proxy_primary_upstream)} "
                     f"{route_flags}"
                     f"{token_ids_flag}"
+                    f"{cache_flag}"
                     f"--source {shlex.quote(source)} "
                     '--unix-socket "${PROXY_SOCK}" '
                     '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
@@ -1040,6 +1043,7 @@ def run_arm_with_metadata(
     trace_out: str | None = None,
     return_token_ids: bool = False,
     top_logprobs: int = 5,
+    cache_path: str | None = None,
 ) -> tuple[SandboxExecResult, ExecutionMetadata]:
     """Execute a judgemaxxing arm inside ``SandboxRunner`` and capture provenance.
 
@@ -1081,7 +1085,9 @@ def run_arm_with_metadata(
             inject_top_logprobs=top_logprobs or None,
             inject_return_token_ids=return_token_ids,
         )
-        with HostInterceptionProxy(profile, upstream=upstream_fn) as proxy:
+        with HostInterceptionProxy(
+            profile, upstream=upstream_fn, cache_path=cache_path
+        ) as proxy:
             if profile.backend is SandboxBackend.SUBPROCESS:
                 _, routes_preview, _ = _build_proxy_url_map(model_upstreams, proxy_port)
                 _, bound_port = proxy.start_http_server(

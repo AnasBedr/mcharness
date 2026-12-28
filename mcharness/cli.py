@@ -121,6 +121,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pass --return-token-ids to host mcharness proxy-serve when --with-proxy is set.",
     )
+    p_sbatch.add_argument(
+        "--cache",
+        default=None,
+        help="Optional host SHA-256 JSONL cache path for --with-proxy preemption resume.",
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -159,6 +164,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--return-token-ids",
         action="store_true",
         help="Inject return_token_ids=True on upstream calls when --with-proxy is set.",
+    )
+    p_run.add_argument(
+        "--cache",
+        default=None,
+        help="Optional host SHA-256 JSONL cache path when --with-proxy is set.",
     )
 
     sub.add_parser(
@@ -226,6 +236,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument(
         "--trace-out", default=None, help="Optional JSONL path for host-side TraceRecords."
     )
+    p_proxy.add_argument(
+        "--cache",
+        default=None,
+        help="Optional host SHA-256 JSONL cache path for deterministic replay & preemption resume.",
+    )
     p_proxy.add_argument("--allow-remote-api", action="store_true")
     p_proxy.add_argument("--allowed-host", action="append", default=[])
     p_proxy.add_argument(
@@ -260,6 +275,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--inspect-out",
         default=None,
         help="Optional ID-free Inspect AI eval log JSON path.",
+    )
+    p_h5b.add_argument(
+        "--cache",
+        default=None,
+        help="Optional host SHA-256 JSONL cache path for offline replay & preemption resume.",
     )
 
     p_export = sub.add_parser(
@@ -378,6 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             serve_models=args.serve_model,
             python_overlay=args.python_overlay,
             return_token_ids=args.return_token_ids,
+            proxy_cache=args.cache,
             extra_args=passthrough,
         )
         if args.out:
@@ -403,6 +424,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             proxy_port=args.proxy_port,
             trace_out=args.trace_out,
             return_token_ids=args.return_token_ids,
+            cache_path=args.cache,
         )
         if result.stdout:
             sys.stdout.write(result.stdout)
@@ -463,7 +485,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             inject_top_logprobs=args.top_logprobs or None,
             inject_return_token_ids=args.return_token_ids,
         )
-        proxy = HostInterceptionProxy(profile, upstream=upstream_fn)
+        proxy = HostInterceptionProxy(profile, upstream=upstream_fn, cache_path=args.cache)
         if args.check_only:
             listen = (
                 f"unix://{args.unix_socket}"
@@ -479,6 +501,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "dataset_tier": tier.value,
                         "top_logprobs": args.top_logprobs,
                         "return_token_ids": args.return_token_ids,
+                        "cache": args.cache,
                     },
                     indent=2,
                 )
@@ -532,6 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out,
             trace_out=args.trace_out,
             inspect_out=args.inspect_out,
+            cache_path=args.cache,
         )
         print(json.dumps(summary, indent=2))
         return 0
