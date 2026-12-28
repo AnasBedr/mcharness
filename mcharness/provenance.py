@@ -92,6 +92,8 @@ def scan_for_phi_and_ids(
                 _in_token_logprobs
                 and isinstance(val, (int, float))
                 and not isinstance(val, bool)
+                and math.isfinite(float(val))
+                and float(val) <= 0.0
             )
             if not is_numeric_token_lp and key_str.lower() in FORBIDDEN_PHI_KEYS:
                 findings.append(

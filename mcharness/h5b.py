@@ -561,6 +561,8 @@ def run_h5b_experiment(
         "dataset_tier": tier.value,
         "model": effective_model,
         "max_tokens": max_tokens,
+        "task": task,
+        "require_icu_stay": require_icu_stay,
         "n_twins": len(twins),
         "n_cells": len(cells),
         "cache_hits": cache_hits,

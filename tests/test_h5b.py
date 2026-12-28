@@ -438,16 +438,21 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
         )
         assert s2_replay["cache_hits"] == 6 and s2_replay["cache_misses"] == 0
 
-        # Changing model or max_tokens on the same cache file must not collide.
+        # Changing model or max_tokens on the same cache file must not collide,
+        # and summary records task + require_icu_stay alongside max_tokens.
         s2_bigger = run_h5b_experiment(
             source="eicu",
             model="Qwen/Qwen2.5-32B-Instruct-AWQ",
             base_url=f"http://127.0.0.1:{port2}/v1",
             max_tokens=1024,
+            task="icu_los_4class",
+            require_icu_stay=True,
             cases_override=make_builtin_synthetic_h5b_cases(1),
             cache_path=tmp_path / "h5b_cache.jsonl",
         )
         assert s2_bigger["max_tokens"] == 1024
+        assert s2_bigger["task"] == "icu_los_4class"
+        assert s2_bigger["require_icu_stay"] is True
         assert s2_bigger["cache_hits"] == 0 and s2_bigger["cache_misses"] == 6
     finally:
         srv2.shutdown()
