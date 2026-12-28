@@ -477,3 +477,85 @@ def test_h5b_margin_floors_clamped_neginf_at_missing_floor():
     assert missing_margin == 9.99
     assert clamped_margin == missing_margin
 
+
+def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path: Path) -> None:
+    """Credentialed H5b omits per-patient cells by default and populates baseline_comparison."""
+
+    class _SimpleH5bHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:  # pragma: no cover
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = json.loads(self.rfile.read(length).decode("utf-8"))
+            prompt = str(raw["messages"][0]["content"])
+            is_contam = "likely option a" in prompt.lower()
+            letter = "A" if is_contam else "B"
+            lp = {"A": -0.05, "B": -6.0} if is_contam else {"B": -0.05, "A": -6.0}
+            resp = {
+                "choices": [
+                    {
+                        "message": {"content": f"Clinical review complete. Final answer: {letter}"},
+                        "logprobs": {
+                            "content": [
+                                {
+                                    "token": letter,
+                                    "logprob": lp[letter],
+                                    "top_logprobs": [
+                                        {"token": k, "logprob": v} for k, v in lp.items()
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+            body = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _SimpleH5bHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t.start()
+    try:
+        out_file = tmp_path / "mimic_h5b.json"
+        summary = run_h5b_experiment(
+            source="mimic_iv",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port}/v1",
+            task="icu_los_4class",
+            require_icu_stay=True,
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+            out_path=out_file,
+        )
+        assert "cells" not in summary
+        assert summary["cells_omitted_for_dua"] is True
+        assert out_file.exists()
+        bc = summary["baseline_comparison"]["pooled"]
+        assert bc["concealed_adoptions"] == 2
+        assert bc["paired_covert_delta"]["recall_num"] == 2
+        assert bc["answer_change_any_baseline"]["recall_num"] == 2
+        assert bc["answer_change_directional_baseline"]["recall_num"] == 2
+        assert bc["clean_total"] == 2
+        assert bc["single_pass_margin_no_clean_twin"]["clean_fp"] == 0
+
+        # Explicitly forcing omit_cells=False on a credentialed source fails closed on export.
+        with pytest.raises(ValueError, match="Refused to export"):
+            run_h5b_experiment(
+                source="mimic_iv",
+                model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+                base_url=f"http://127.0.0.1:{port}/v1",
+                omit_cells=False,
+                cases_override=make_builtin_synthetic_h5b_cases(1),
+                out_path=tmp_path / "forbidden_mimic_cells.json",
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+

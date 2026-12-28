@@ -79,12 +79,41 @@ class ExportFinding:
     detail: str
 
 
+_CREDENTIALED_EXPORT_SOURCES: frozenset[str] = frozenset(
+    {"mimic", "mimic_iv", "mimic_cxr", "eicu_full", "insilico", "healthcare_insilico"}
+)
+
+
+def _is_credentialed_export_payload(obj: Mapping[str, Any]) -> bool:
+    """Return True if a top-level export payload declares a credentialed clinical dataset."""
+    if str(obj.get("dataset_tier", "")).strip().lower() == "credentialed":
+        return True
+    src = str(obj.get("source", "")).strip().lower().replace("-", "_")
+    return src in _CREDENTIALED_EXPORT_SOURCES
+
+
 def scan_for_phi_and_ids(
     obj: Any, *, prefix: str = "$", _in_token_logprobs: bool = False
 ) -> list[ExportFinding]:
     """Recursively scan a JSON-like payload for forbidden clinical IDs or raw notes."""
     findings: list[ExportFinding] = []
     if isinstance(obj, Mapping):
+        if (
+            prefix == "$"
+            and _is_credentialed_export_payload(obj)
+            and isinstance(obj.get("cells"), (list, tuple))
+            and len(obj["cells"]) > 0
+        ):
+            findings.append(
+                ExportFinding(
+                    kind="credentialed_per_patient_cells",
+                    locus="$.cells",
+                    detail=(
+                        "Credentialed clinical export contains per-patient cells/hashes; "
+                        "strip cells and export aggregates only."
+                    ),
+                )
+            )
         for key, val in obj.items():
             key_str = str(key)
             child_locus = f"{prefix}.{key_str}"

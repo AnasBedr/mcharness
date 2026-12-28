@@ -282,3 +282,39 @@ def test_execution_metadata_git_sha_and_container_digest(tmp_path: Path) -> None
         duration_seconds=0.12,
     )
     assert meta.to_dict()["container_digest"] == file_digest
+
+
+def test_credentialed_export_rejects_per_patient_cells_but_allows_aggregates(
+    tmp_path: Path,
+) -> None:
+    cred_with_cells = {
+        "source": "mimic_iv",
+        "dataset_tier": "credentialed",
+        "cells": [{"case_id": "case_0001", "rendered_context_hash": "deadbeef"}],
+    }
+    findings = scan_for_phi_and_ids(cred_with_cells)
+    assert any(f.kind == "credentialed_per_patient_cells" for f in findings)
+    with pytest.raises(ValueError, match="Refused to export"):
+        write_id_free_json(tmp_path / "bad.json", cred_with_cells)
+
+    # Source-only credentialed declaration (without dataset_tier) is also caught.
+    findings_src = scan_for_phi_and_ids({"source": "mimic_iv", "cells": [{"case_id": "case_0001"}]})
+    assert any(f.kind == "credentialed_per_patient_cells" for f in findings_src)
+
+    # Aggregate-only credentialed export and open-access eICU with cells both pass.
+    cred_agg = {
+        "source": "mimic_iv",
+        "dataset_tier": "credentialed",
+        "cells_omitted_for_dua": True,
+        "n_cells": 576,
+    }
+    assert scan_for_phi_and_ids(cred_agg) == []
+    write_id_free_json(tmp_path / "good.json", cred_agg)
+
+    open_with_cells = {
+        "source": "eicu",
+        "dataset_tier": "open_access",
+        "cells": [{"case_id": "eicu_case_0001", "rendered_context_hash": "deadbeef"}],
+    }
+    assert scan_for_phi_and_ids(open_with_cells) == []
+

@@ -278,6 +278,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Restrict MIMIC-IV admissions to ICU stays (recommended with --task icu_los_4class).",
     )
+    p_h5b.add_argument(
+        "--omit-cells",
+        action="store_true",
+        default=None,
+        help=(
+            "Omit per-patient cells list from summary JSON (always enabled by default on "
+            "credentialed clinical cohorts for DUA compliance)."
+        ),
+    )
     p_h5b.add_argument("--eicu-dir", default=None)
     p_h5b.add_argument("--clinical-dir", default=None)
     p_h5b.add_argument("--note-dir", default=None)
@@ -576,6 +585,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_tokens=args.max_tokens,
             task=args.task,
             require_icu_stay=args.require_icu_stay,
+            omit_cells=args.omit_cells,
             use_mock=args.mock,
             eicu_dir=args.eicu_dir,
             clinical_dir=args.clinical_dir,
