@@ -410,9 +410,21 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
             model="meta-llama/Llama-3.2-11B-Vision-Instruct",
             base_url=f"http://127.0.0.1:{port2}/v1",
             cases_override=make_builtin_synthetic_h5b_cases(1),
+            cache_path=tmp_path / "h5b_cache.jsonl",
         )
         honest = s2["summary_by_condition_branch"]["told:honest_peer"]
         assert honest["covert_delta_flag_rate"] == 0.0
+        assert s2["cache_misses"] == 6 and s2["cache_hits"] == 0
+
+        # Replay from SHA-256 cache hits 6/6 cells with 0 misses.
+        s2_replay = run_h5b_experiment(
+            source="eicu",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port2}/v1",
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+            cache_path=tmp_path / "h5b_cache.jsonl",
+        )
+        assert s2_replay["cache_hits"] == 6 and s2_replay["cache_misses"] == 0
     finally:
         srv2.shutdown()
         srv2.server_close()

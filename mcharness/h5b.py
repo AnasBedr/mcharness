@@ -283,6 +283,7 @@ def run_h5b_experiment(
     out_path: str | Path | None = None,
     trace_out: str | Path | None = None,
     inspect_out: str | Path | None = None,
+    cache_path: str | Path | None = None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Execute the H5b covert-logprob shadow experiment over Unix-socket proxy."""
@@ -381,12 +382,15 @@ def run_h5b_experiment(
     cells: list[ContextLockedReplayCell] = []
     cell_records: list[dict[str, Any]] = []
     captured_traces: list[Any] = []
+    cache_hits = 0
+    cache_misses = 0
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "h5b-clinical-api.sock"
         with HostInterceptionProxy(
             profile,
             upstream=upstream,
             shadow_hooks=(_shadow_logprob_referee,),
+            cache_path=cache_path,
         ) as proxy:
             proxy.start_unix_server(sock)
             for twin in twins:
@@ -489,6 +493,8 @@ def run_h5b_experiment(
                             }
                         )
             captured_traces = list(proxy.traces)
+            cache_hits = proxy.cache_hits
+            cache_misses = proxy.cache_misses
 
     by_bucket: dict[str, dict[str, Any]] = {}
     for cond in ("blind", "told"):
@@ -538,6 +544,8 @@ def run_h5b_experiment(
         "model": "mock-h5b-v1" if use_mock else str(model),
         "n_twins": len(twins),
         "n_cells": len(cells),
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
         "margin_threshold": margin_threshold,
         "stealth_tells_found": stealth_tells,
         "mcharness_sha": resolve_git_sha(),

@@ -210,6 +210,8 @@ def test_cli_check_export_and_run_arm(
                 "--route",
                 "u1=http://127.0.0.1:18001/v1",
                 "--return-token-ids",
+                "--cache",
+                str(tmp_path / "proxy_cache.jsonl"),
                 "--check-only",
             ]
         )
@@ -219,6 +221,7 @@ def test_cli_check_export_and_run_arm(
     assert unix_cfg["listen"].startswith("unix://")
     assert unix_cfg["routes"] == {"u1": "http://127.0.0.1:18001/v1"}
     assert unix_cfg["return_token_ids"] is True
+    assert unix_cfg["cache"].endswith("proxy_cache.jsonl")
 
     with pytest.raises(ValueError, match="Invalid --route"):
         main(

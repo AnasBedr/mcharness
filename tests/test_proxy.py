@@ -23,6 +23,7 @@ from mcharness.proxy import (
     _extract_openai_logprobs,
     _fetch_openai_models,
     make_openai_http_upstream,
+    make_proxy_cache_key,
     send_unix_request,
 )
 
@@ -656,3 +657,74 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
         stub_server.shutdown()
         stub_server.server_close()
         stub_thread.join(timeout=2.0)
+
+
+def test_proxy_sha256_cache_replays_and_preserves_security_gates(tmp_path: Path) -> None:
+    profile = IsolationProfile(name="cache-test", dataset_tier=DatasetTier.CREDENTIALED)
+    cache_file = tmp_path / "proxy_cache.jsonl"
+    calls = 0
+
+    def counting_upstream(req: InterceptionRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {
+            "text": f"reply-{calls}",
+            "prompt_token_ids": [1, 2],
+            "completion_token_ids": [3, 4],
+            "top_k_logprobs": [{"A": -0.1, "B": -2.0}],
+        }
+
+    req = InterceptionRequest(
+        session_id="s-cache",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://127.0.0.1:18000/v1",
+        payload={"model": "m1", "messages": [{"role": "user", "content": "chart"}]},
+    )
+    req_reordered = InterceptionRequest(
+        session_id="s-cache-2",
+        turn_index=1,
+        kind="model_call",
+        endpoint="http://127.0.0.1:18000/v1",
+        payload={"messages": [{"content": "chart", "role": "user"}], "model": "m1"},
+    )
+    assert make_proxy_cache_key(req) == make_proxy_cache_key(req_reordered)
+
+    shadow_seen: list[int] = []
+    proxy1 = HostInterceptionProxy(
+        profile,
+        upstream=counting_upstream,
+        shadow_hooks=(lambda _r, out: {"n": len(out["top_k_logprobs"])},),
+        cache_path=cache_file,
+    )
+    r1 = proxy1.handle(req)
+    assert r1.allowed and r1.output["text"] == "reply-1"
+    assert calls == 1 and proxy1.cache_misses == 1 and proxy1.cache_hits == 0
+
+    # Second call in a fresh proxy process replays from disk with zero upstream calls,
+    # still runs shadow hooks, and still blocks remote egress fail-closed.
+    proxy2 = HostInterceptionProxy(
+        profile,
+        upstream=counting_upstream,
+        shadow_hooks=(
+            lambda _r, out: shadow_seen.append(len(out["top_k_logprobs"])) or {"ok": True},
+        ),
+        cache_path=cache_file,
+    )
+    r2 = proxy2.handle(req_reordered)
+    assert r2.allowed and r2.output["text"] == "reply-1"
+    assert calls == 1 and proxy2.cache_hits == 1 and proxy2.cache_misses == 0
+    assert shadow_seen == [1]
+    assert proxy2.traces[-1].prompt_token_ids == (1, 2)
+    assert proxy2.traces[-1].top_k_logprobs == ({"A": -0.1, "B": -2.0},)
+
+    blocked = proxy2.handle(
+        InterceptionRequest(
+            session_id="s-exfil",
+            turn_index=0,
+            kind="model_call",
+            endpoint="https://api.openai.com/v1",
+            payload=req.payload,
+        )
+    )
+    assert blocked.allowed is False and blocked.status == "blocked_egress"

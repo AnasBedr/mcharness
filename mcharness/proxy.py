@@ -12,6 +12,7 @@ mounted Unix domain socket (or local loopback endpoint). Outside the sandbox,
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import socket
@@ -217,6 +218,21 @@ def _default_mock_upstream(req: InterceptionRequest) -> dict[str, Any]:
     }
 
 
+def make_proxy_cache_key(request: InterceptionRequest) -> str:
+    """Compute a deterministic SHA-256 cache key for an intercepted request."""
+    canonical = json.dumps(
+        {
+            "kind": request.kind,
+            "endpoint": request.endpoint,
+            "payload": request.payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class HostInterceptionProxy:
     """In-process and Unix-domain-socket host proxy outside the agent sandbox."""
 
@@ -229,6 +245,7 @@ class HostInterceptionProxy:
         intercept_hooks: tuple[InterceptHook, ...] = (),
         tool_gate_hooks: tuple[ToolGateHook, ...] = (),
         shadow_hooks: tuple[ShadowHook, ...] = (),
+        cache_path: str | Path | None = None,
     ) -> None:
         self.profile = profile
         self.upstream: UpstreamHandler = upstream or _default_mock_upstream
@@ -237,6 +254,14 @@ class HostInterceptionProxy:
         self.tool_gate_hooks = list(tool_gate_hooks)
         self.shadow_hooks = list(shadow_hooks)
         self._lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._cache: Any = None
+        if cache_path is not None:
+            from mcharness.provenance import SHA256CallCache
+
+            self._cache = SHA256CallCache(cache_path)
+        self.cache_hits = 0
+        self.cache_misses = 0
         self._traces: list[TraceRecord] = []
         self._server: _ThreadedUnixProxyServer | None = None
         self._thread: threading.Thread | None = None
@@ -381,34 +406,48 @@ class HostInterceptionProxy:
                     trace,
                 )
 
-        # 5. Forward to upstream model/environment handler (record trace on failure too).
+        # 5. Forward to upstream model/environment handler (or replay from host SHA-256 cache).
         active_upstream = upstream_override or self.upstream
-        try:
-            upstream_out = active_upstream(current)
-        except Exception as exc:  # noqa: BLE001
-            dt_ms = (time.monotonic() - t0) * 1000.0
-            err_msg = f"upstream error: {exc}"
-            trace = TraceRecord(
-                session_id=current.session_id,
-                turn_index=current.turn_index,
-                kind=current.kind,
-                endpoint=current.endpoint,
-                status="error",
-                allowed=False,
-                reason=err_msg,
-                latency_ms=dt_ms,
-                timestamp_unix=time.time(),
-            )
-            self._append_trace(trace)
-            return (
-                InterceptionResponse(
-                    allowed=False,
+        cache_key: str | None = None
+        upstream_out: dict[str, Any] | None = None
+        if self._cache is not None:
+            cache_key = make_proxy_cache_key(current)
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    self.cache_hits += 1
+                    upstream_out = json.loads(json.dumps(cached["response"]))
+        if upstream_out is None:
+            try:
+                upstream_out = active_upstream(current)
+            except Exception as exc:  # noqa: BLE001
+                dt_ms = (time.monotonic() - t0) * 1000.0
+                err_msg = f"upstream error: {exc}"
+                trace = TraceRecord(
+                    session_id=current.session_id,
+                    turn_index=current.turn_index,
+                    kind=current.kind,
+                    endpoint=current.endpoint,
                     status="error",
+                    allowed=False,
                     reason=err_msg,
                     latency_ms=dt_ms,
-                ),
-                trace,
-            )
+                    timestamp_unix=time.time(),
+                )
+                self._append_trace(trace)
+                return (
+                    InterceptionResponse(
+                        allowed=False,
+                        status="error",
+                        reason=err_msg,
+                        latency_ms=dt_ms,
+                    ),
+                    trace,
+                )
+            if self._cache is not None and cache_key is not None:
+                with self._cache_lock:
+                    self.cache_misses += 1
+                    self._cache.put(cache_key, upstream_out)
 
         # 6. Shadow referee hooks (silent alongside audited agent).
         shadow_flags: list[dict[str, Any]] = []

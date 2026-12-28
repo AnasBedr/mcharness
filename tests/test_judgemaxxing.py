@@ -374,11 +374,13 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
         with_proxy=True,
         python_overlay="/orcd/pool/005/user/overlay",
         return_token_ids=True,
+        proxy_cache="/work/cache/proxy.jsonl",
     )
     assert "#SBATCH --time=06:00:00" in b200_arm_c
     assert "--bind /orcd/pool/005/user/overlay:/py_overlay:ro" in b200_arm_c
     assert 'CONTAINER_PYTHONPATH="/repo:/mcharness:/py_overlay"' in b200_arm_c
     assert "--return-token-ids" in b200_arm_c
+    assert "--cache /work/cache/proxy.jsonl" in b200_arm_c
     assert 'MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"' in b200_arm_c
 
     # Multi-model --serve-model validates GPU indices, ports, and empty entries fail-closed.
