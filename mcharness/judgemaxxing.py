@@ -26,8 +26,10 @@ from mcharness.config import (
 from mcharness.hardware import (
     DEFAULT_ORCD_SHARED_POOL,
     LEGACY_ORCD_VLLM_SIF,
+    ORCD_PUBLIC_PARTITION_LIMITS,
     HardwareProfile,
     parse_gres_gpu_count,
+    parse_slurm_time_minutes,
     select_hardware_for_arm,
     validate_hardware_for_run,
     validate_orcd_partition_limits,
@@ -710,6 +712,8 @@ def render_orcd_sbatch(
     with_proxy: bool = False,
     proxy_port: int = 18080,
     serve_models: Sequence[str] = (),
+    python_overlay: str | None = None,
+    return_token_ids: bool = False,
     extra_args: Sequence[str] = (),
 ) -> str:
     """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
@@ -805,6 +809,10 @@ def render_orcd_sbatch(
     eff_cpus = hw.cpus if cpus is None else cpus
     eff_mem = mem or f"{hw.mem_gb}G"
     eff_time = time_limit or spec.default_time_limit
+    if time_limit is None and eff_partition in ORCD_PUBLIC_PARTITION_LIMITS:
+        max_minutes = ORCD_PUBLIC_PARTITION_LIMITS[eff_partition][1]
+        if parse_slurm_time_minutes(eff_time) > max_minutes:
+            eff_time = f"{max_minutes // 60:02d}:{max_minutes % 60:02d}:00"
     validate_orcd_partition_limits(eff_partition, gres=eff_gres, time_limit=eff_time)
     eff_gpu_count = parse_gres_gpu_count(eff_gres)
     eff_default_model = (
@@ -866,6 +874,23 @@ def render_orcd_sbatch(
     if needs_mcharness_mount:
         sbatch_lines.append('MCHARNESS_DIR="${MCHARNESS_DIR:-${REPO_DIR}/../mcharness}"')
 
+    base_py_path = "/repo:/mcharness" if needs_mcharness_mount else "/repo"
+    overlay_bind_lines: list[str] = []
+    if python_overlay:
+        overlay_bind_lines.append(
+            f'  --bind {shlex.quote(f"{python_overlay}:/py_overlay:ro")} \\'
+        )
+        sbatch_lines.append(f'CONTAINER_PYTHONPATH="{base_py_path}:/py_overlay"')
+    else:
+        sbatch_lines.extend(
+            [
+                f'CONTAINER_PYTHONPATH="{base_py_path}"',
+                'if [[ -d "${WORK_DIR}/sif_overlay_py312" ]]; then',
+                '  CONTAINER_PYTHONPATH="${CONTAINER_PYTHONPATH}:/work/sif_overlay_py312"',
+                "fi",
+            ]
+        )
+
     if parsed_serve_models:
         sbatch_lines.extend(
             [
@@ -895,6 +920,7 @@ def render_orcd_sbatch(
         route_flags = "".join(
             f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
         )
+        token_ids_flag = "--return-token-ids " if return_token_ids else ""
         cleanup_body = (
             'kill "${PROXY_PID:-}" 2>/dev/null || true; rm -rf "${PROXY_SOCK_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
@@ -904,13 +930,18 @@ def render_orcd_sbatch(
                 'PROXY_SOCK_DIR="/tmp/mcharness_proxy_${SLURM_JOB_ID:-$$}"',
                 'PROXY_SOCK="${PROXY_SOCK_DIR}/clinical-api.sock"',
                 'mkdir -p "${PROXY_SOCK_DIR}"',
+                'if [[ -z "${MCHARNESS_PYTHON:-}" && -x "${WORK_DIR}/.venv/bin/python" ]]; then',
+                '  MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"',
+                "fi",
+                'MCHARNESS_PYTHON="${MCHARNESS_PYTHON:-python3}"',
                 f"mcharness_cleanup() {{ {cleanup_body}; }}",
                 "trap mcharness_cleanup EXIT",
                 (
                     'PYTHONPATH="${MCHARNESS_DIR}:${PYTHONPATH:-}" '
-                    '"${MCHARNESS_PYTHON:-python3}" -m mcharness.cli proxy-serve '
+                    '"${MCHARNESS_PYTHON}" -m mcharness.cli proxy-serve '
                     f"--upstream {shlex.quote(proxy_primary_upstream)} "
                     f"{route_flags}"
+                    f"{token_ids_flag}"
                     f"--source {shlex.quote(source)} "
                     '--unix-socket "${PROXY_SOCK}" '
                     '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
@@ -924,10 +955,11 @@ def render_orcd_sbatch(
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
                 '  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\',
+                *overlay_bind_lines,
                 '  --bind "${WORK_DIR}:/work:rw" \\',
                 '  --bind "${PROXY_SOCK_DIR}:/run/clinical-api:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
-                '  --env PYTHONPATH=/repo:/mcharness \\',
+                '  --env "PYTHONPATH=${CONTAINER_PYTHONPATH}" \\',
                 '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
                 '  --pwd /repo \\',
                 '  "${VLLM_SIF}" \\',
@@ -954,11 +986,6 @@ def render_orcd_sbatch(
         extra_binds = (
             ['  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\'] if needs_mcharness_mount else []
         )
-        pythonpath_env = (
-            '  --env PYTHONPATH=/repo:/mcharness \\'
-            if needs_mcharness_mount
-            else '  --env PYTHONPATH=/repo \\'
-        )
         sbatch_lines.extend(
             [
                 "",
@@ -966,9 +993,10 @@ def render_orcd_sbatch(
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
                 *extra_binds,
+                *overlay_bind_lines,
                 '  --bind "${WORK_DIR}:/work:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
-                pythonpath_env,
+                '  --env "PYTHONPATH=${CONTAINER_PYTHONPATH}" \\',
                 '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',
                 '  --pwd /repo \\',
                 '  "${VLLM_SIF}" \\',

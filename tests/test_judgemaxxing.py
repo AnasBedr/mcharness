@@ -353,7 +353,27 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     # stage3-h5b without --with-proxy still mounts /mcharness so python3 -m mcharness.cli works.
     h5b_no_proxy = render_orcd_sbatch("stage3-h5b", source="synthetic", extra_args=["--mock"])
     assert '--bind "${MCHARNESS_DIR}:/mcharness:ro"' in h5b_no_proxy
-    assert "--env PYTHONPATH=/repo:/mcharness" in h5b_no_proxy
+    assert 'CONTAINER_PYTHONPATH="/repo:/mcharness"' in h5b_no_proxy
+    assert '--env "PYTHONPATH=${CONTAINER_PYTHONPATH}"' in h5b_no_proxy
+    assert 'if [[ -d "${WORK_DIR}/sif_overlay_py312" ]]; then' in h5b_no_proxy
+
+    # Explicit --python-overlay, --return-token-ids, MCHARNESS_PYTHON venv auto-detect,
+    # and automatic default walltime clamping on mit_normal_gpu (6h cap).
+    b200_arm_c = render_orcd_sbatch(
+        "stage2-arm-c",
+        source="eicu",
+        hardware="orcd-b200-1",
+        model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        python_overlay="/orcd/pool/005/user/overlay",
+        return_token_ids=True,
+    )
+    assert "#SBATCH --time=06:00:00" in b200_arm_c
+    assert "--bind /orcd/pool/005/user/overlay:/py_overlay:ro" in b200_arm_c
+    assert 'CONTAINER_PYTHONPATH="/repo:/mcharness:/py_overlay"' in b200_arm_c
+    assert "--return-token-ids" in b200_arm_c
+    assert 'MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"' in b200_arm_c
 
     # Multi-model --serve-model validates GPU indices, ports, and empty entries fail-closed.
     arm_c_served = render_orcd_sbatch(

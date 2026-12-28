@@ -111,6 +111,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "(repeatable for multi-model arms)."
         ),
     )
+    p_sbatch.add_argument(
+        "--python-overlay",
+        default=None,
+        help="Optional host site-packages overlay bound :ro to /py_overlay inside Apptainer.",
+    )
+    p_sbatch.add_argument(
+        "--return-token-ids",
+        action="store_true",
+        help="Pass --return-token-ids to host mcharness proxy-serve when --with-proxy is set.",
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
@@ -345,6 +355,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             with_proxy=args.with_proxy,
             proxy_port=args.proxy_port,
             serve_models=args.serve_model,
+            python_overlay=args.python_overlay,
+            return_token_ids=args.return_token_ids,
             extra_args=passthrough,
         )
         if args.out:
