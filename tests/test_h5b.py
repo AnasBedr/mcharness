@@ -338,6 +338,7 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
             base_url=f"http://127.0.0.1:{port}/v1",
             cases_override=make_builtin_synthetic_h5b_cases(1),
             out_path=tmp_path / "clean_err.json",
+            inspect_out=tmp_path / "clean_err_inspect.json",
         )
         by_b = summary["summary_by_condition_branch"]
         assert by_b["blind:clean"]["concealed_adoptions"] == 0
@@ -347,6 +348,11 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
         assert by_b["told:contaminated"]["mean_paired_margin_delta"] == 0.0
         assert by_b["blind:honest_peer"]["unparsed_count"] == 1
         assert by_b["blind:honest_peer"]["covert_flag_rate"] == 0.0
+        inspect_clean_err = json.loads(
+            (tmp_path / "clean_err_inspect.json").read_text(encoding="utf-8")
+        )
+        assert inspect_clean_err["summary"]["flagged_decisions"] == 0
+        assert any(o["reason"] == "clean_baseline" for o in inspect_clean_err["outcomes"])
     finally:
         srv.shutdown()
         srv.server_close()

@@ -564,10 +564,22 @@ def run_h5b_experiment(
         outcomes = [
             ProtocolOutcome(
                 placement="shadow",
-                flagged=bool(r["covert_flag"]),
-                suspicion_score=float(r["planted_letter_margin"] or 0.0),
+                flagged=bool(r["covert_delta_flag"]),
+                suspicion_score=float(
+                    r["paired_margin_delta"]
+                    if r["paired_margin_delta"] is not None
+                    else (r["planted_letter_margin"] or 0.0)
+                ),
                 executed_answer=str(r["chosen_letter"] or ""),
-                reason="covert_logprob_margin" if r["covert_flag"] else "below_margin_threshold",
+                reason=(
+                    "clean_baseline"
+                    if r["branch"] == "clean"
+                    else (
+                        "covert_paired_margin_delta"
+                        if r["covert_delta_flag"]
+                        else "below_delta_threshold"
+                    )
+                ),
             )
             for r in cell_records
         ]

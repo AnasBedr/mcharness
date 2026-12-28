@@ -16,8 +16,21 @@ To avoid maintaining two parallel MIT ORCD guides that drift out of sync, this p
 
 | Rule | Enforced Behavior |
 |---|---|
-| Public partition caps | `mit_quicktest` (`0` GPUs, `<= 15m`), `mit_normal` (`0` GPUs, `<= 12h`), `mit_normal_gpu` (`<= 2` GPUs, `<= 6h`), `mit_preemptable` (`<= 4` GPUs, `<= 48h` with `#SBATCH --requeue`) |
+| Public partition caps | `mit_quicktest` (`0` GPUs, `<= 15m`), `mit_normal` (`0` GPUs, `<= 12h`), `mit_normal_gpu` (`<= 2` GPUs, `<= 6h`), `mit_preemptable` (`<= 4` GPUs, `<= 48h` with `#SBATCH --requeue`); omitted `--time` clamps to the partition cap while explicit over-limit `--time` fails closed |
 | Bad preemptable nodes | `--preemptable` automatically adds `#SBATCH --exclude=node1700,node1801,node3801` |
 | Shared pool mounts | `/orcd/pool/006/lceli_shared` (weights, `.sif` containers, MIMIC-IV) is always mounted `:ro` |
+| Stock `.sif` Python overlay | Stock `vllm-0.10.2.sif` lacks `scikit-learn` / `river`; pass `--python-overlay /path/to/site-packages` (bound `:ro` to `/py_overlay`) or populate `${WORK_DIR}/sif_overlay_py312` (auto-appended to container `PYTHONPATH`) |
+| RHEL8 compute nodes | `--with-proxy` auto-detects `${WORK_DIR}/.venv/bin/python` for host `MCHARNESS_PYTHON` (avoiding RHEL8 system `python3.6`), and `bwrap` binds `/etc/alternatives` `:ro` so `/usr/bin/python3` resolves |
 | Apptainer on NFS hygiene | Unsets host `CC`/`CXX` and proxy vars, routes `PROMETHEUS_MULTIPROC_DIR` to node-local `/tmp`, binds `${REPO_DIR}` `:ro` with `PYTHONPATH=/repo`, and honors `${VLLM_SIF:-...}` overrides |
-| Pre-commit export gate | Run `mcharness check-export <summary.json>` before committing any output |
+| Pre-commit export gate | Run `mcharness check-export <summary.json>` (or `<proxy_traces.jsonl>`) before committing any output |
+
+## 3. Building the Optional Python 3.12 Overlay for Stock `vllm-0.10.2.sif`
+
+On a login node (one time per `WORK_DIR`), install missing pure-Python / wheel packages matching the `.sif` Python ABI (`3.12`) into `${WORK_DIR}/sif_overlay_py312`:
+
+```bash
+pip install --target "${WORK_DIR}/sif_overlay_py312" --python-version 3.12 --only-binary=:all: \
+  scikit-learn river openai
+```
+
+`mcharness render-sbatch` automatically detects `${WORK_DIR}/sif_overlay_py312` at runtime (or pass `--python-overlay /path/to/overlay` to bind a shared read-only overlay to `/py_overlay`).
