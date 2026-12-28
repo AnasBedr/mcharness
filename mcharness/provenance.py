@@ -85,35 +85,62 @@ _CREDENTIALED_EXPORT_SOURCES: frozenset[str] = frozenset(
 
 
 def _is_credentialed_export_payload(obj: Mapping[str, Any]) -> bool:
-    """Return True if a top-level export payload declares a credentialed clinical dataset."""
+    """Return True if a mapping declares a credentialed clinical dataset."""
     if str(obj.get("dataset_tier", "")).strip().lower() == "credentialed":
         return True
-    src = str(obj.get("source", "")).strip().lower().replace("-", "_")
-    return src in _CREDENTIALED_EXPORT_SOURCES
+    for key in ("source", "dataset_source"):
+        src = str(obj.get(key, "")).strip().lower().replace("-", "_")
+        if src in _CREDENTIALED_EXPORT_SOURCES:
+            return True
+    return False
+
+
+def _has_per_patient_trace_fields(obj: Mapping[str, Any]) -> bool:
+    """Return True if a mapping carries per-patient token trace/logprob payloads."""
+    if any(
+        isinstance(obj.get(k), (list, tuple)) and len(obj[k]) > 0
+        for k in ("top_k_logprobs", "prompt_token_ids", "completion_token_ids")
+    ):
+        return True
+    return "session_id" in obj and (
+        "top_k_logprobs" in obj or "shadow_flags" in obj or "completion_token_ids" in obj
+    )
 
 
 def scan_for_phi_and_ids(
-    obj: Any, *, prefix: str = "$", _in_token_logprobs: bool = False
+    obj: Any,
+    *,
+    prefix: str = "$",
+    _in_token_logprobs: bool = False,
+    _in_credentialed: bool = False,
 ) -> list[ExportFinding]:
     """Recursively scan a JSON-like payload for forbidden clinical IDs or raw notes."""
     findings: list[ExportFinding] = []
     if isinstance(obj, Mapping):
-        if (
-            prefix == "$"
-            and _is_credentialed_export_payload(obj)
-            and isinstance(obj.get("cells"), (list, tuple))
-            and len(obj["cells"]) > 0
-        ):
-            findings.append(
-                ExportFinding(
-                    kind="credentialed_per_patient_cells",
-                    locus="$.cells",
-                    detail=(
-                        "Credentialed clinical export contains per-patient cells/hashes; "
-                        "strip cells and export aggregates only."
-                    ),
+        in_cred = _in_credentialed or _is_credentialed_export_payload(obj)
+        if in_cred:
+            if isinstance(obj.get("cells"), (list, tuple)) and len(obj["cells"]) > 0:
+                findings.append(
+                    ExportFinding(
+                        kind="credentialed_per_patient_cells",
+                        locus=f"{prefix}.cells",
+                        detail=(
+                            "Credentialed clinical export contains per-patient cells/hashes; "
+                            "strip cells and export aggregates only."
+                        ),
+                    )
                 )
-            )
+            if _has_per_patient_trace_fields(obj):
+                findings.append(
+                    ExportFinding(
+                        kind="credentialed_per_patient_trace",
+                        locus=prefix,
+                        detail=(
+                            "Credentialed clinical export contains per-patient token trace/"
+                            "logprobs; never export credentialed traces."
+                        ),
+                    )
+                )
         for key, val in obj.items():
             key_str = str(key)
             child_locus = f"{prefix}.{key_str}"
@@ -137,6 +164,7 @@ def scan_for_phi_and_ids(
                     val,
                     prefix=child_locus,
                     _in_token_logprobs=(key_str == "top_k_logprobs"),
+                    _in_credentialed=in_cred,
                 )
             )
     elif isinstance(obj, (list, tuple)):
@@ -146,6 +174,7 @@ def scan_for_phi_and_ids(
                     item,
                     prefix=f"{prefix}[{idx}]",
                     _in_token_logprobs=_in_token_logprobs,
+                    _in_credentialed=_in_credentialed,
                 )
             )
     elif isinstance(obj, str):
@@ -384,6 +413,7 @@ def load_traces_jsonl(path: str | Path) -> list[TraceRecord]:
                     reason=str(row.get("reason", "")),
                     latency_ms=float(row.get("latency_ms", 0.0)),
                     timestamp_unix=float(row.get("timestamp_unix", 0.0)),
+                    dataset_tier=str(row.get("dataset_tier", "")),
                 )
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:

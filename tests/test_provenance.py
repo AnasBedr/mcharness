@@ -318,3 +318,29 @@ def test_credentialed_export_rejects_per_patient_cells_but_allows_aggregates(
     }
     assert scan_for_phi_and_ids(open_with_cells) == []
 
+    # Nested under "run" and using judgemaxxing's "dataset_source" key are both caught.
+    nested_run = {
+        "run": {
+            "dataset_source": "mimic_iv",
+            "cells": [{"case_id": "case_0001", "rendered_context_hash": "abc"}],
+        }
+    }
+    assert any(f.kind == "credentialed_per_patient_cells" for f in scan_for_phi_and_ids(nested_run))
+
+    # Credentialed JSONL trace rows (e.g. proxy_traces.jsonl / h5b_traces.jsonl) are refused.
+    cred_trace_file = tmp_path / "mimic_traces.jsonl"
+    cred_trace_file.write_text(
+        json.dumps(
+            {
+                "session_id": "case_0001-blind-clean",
+                "dataset_tier": "credentialed",
+                "top_k_logprobs": [{"A": -0.1, "B": -2.3}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    trace_findings = scan_export_file(cred_trace_file)
+    assert any(f.kind == "credentialed_per_patient_trace" for f in trace_findings)
+
+

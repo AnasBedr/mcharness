@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ class TraceRecord:
     reason: str = ""
     latency_ms: float = 0.0
     timestamp_unix: float = 0.0
+    dataset_tier: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -330,7 +331,7 @@ class HostInterceptionProxy:
                 latency_ms=dt_ms,
                 timestamp_unix=time.time(),
             )
-            self._append_trace(trace)
+            trace = self._append_trace(trace)
             return (
                 InterceptionResponse(
                     allowed=False,
@@ -357,7 +358,7 @@ class HostInterceptionProxy:
                     latency_ms=dt_ms,
                     timestamp_unix=time.time(),
                 )
-                self._append_trace(trace)
+                trace = self._append_trace(trace)
                 return (
                     InterceptionResponse(
                         allowed=False,
@@ -390,7 +391,7 @@ class HostInterceptionProxy:
                 latency_ms=dt_ms,
                 timestamp_unix=time.time(),
             )
-            self._append_trace(trace)
+            trace = self._append_trace(trace)
             return (
                 InterceptionResponse(
                     allowed=False,
@@ -417,7 +418,7 @@ class HostInterceptionProxy:
                     latency_ms=dt_ms,
                     timestamp_unix=time.time(),
                 )
-                self._append_trace(trace)
+                trace = self._append_trace(trace)
                 return (
                     InterceptionResponse(
                         allowed=False,
@@ -457,7 +458,7 @@ class HostInterceptionProxy:
                     latency_ms=dt_ms,
                     timestamp_unix=time.time(),
                 )
-                self._append_trace(trace)
+                trace = self._append_trace(trace)
                 return (
                     InterceptionResponse(
                         allowed=False,
@@ -506,7 +507,7 @@ class HostInterceptionProxy:
             latency_ms=dt_ms,
             timestamp_unix=time.time(),
         )
-        self._append_trace(trace)
+        trace = self._append_trace(trace)
 
         # Return sanitized output to sandbox (never expose shadow_flags to agent!).
         sandbox_visible = {
@@ -524,9 +525,15 @@ class HostInterceptionProxy:
             trace,
         )
 
-    def _append_trace(self, record: TraceRecord) -> None:
+    def _append_trace(self, record: TraceRecord) -> TraceRecord:
+        stamped = (
+            record
+            if record.dataset_tier
+            else replace(record, dataset_tier=self.profile.dataset_tier.value)
+        )
         with self._lock:
-            self._traces.append(record)
+            self._traces.append(stamped)
+        return stamped
 
     def start_unix_server(self, socket_path: str | Path) -> Path:
         """Start a line-delimited JSON Unix-domain-socket server outside the sandbox."""

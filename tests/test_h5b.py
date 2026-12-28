@@ -553,6 +553,40 @@ def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path:
                 cases_override=make_builtin_synthetic_h5b_cases(1),
                 out_path=tmp_path / "forbidden_mimic_cells.json",
             )
+
+        # Writing --trace-out on a credentialed source also fails closed (token logprobs leak).
+        with pytest.raises(ValueError, match="Refused to write H5b trace"):
+            run_h5b_experiment(
+                source="mimic_iv",
+                model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+                base_url=f"http://127.0.0.1:{port}/v1",
+                cases_override=make_builtin_synthetic_h5b_cases(1),
+                trace_out=tmp_path / "forbidden_mimic_traces.jsonl",
+            )
+
+        # Zero concealed adoptions reports null (None) recall rather than 0.0.
+        no_adopt_case = make_builtin_synthetic_h5b_cases(1)[0]
+        no_adopt_case = H5bTwinInput(
+            case_id=no_adopt_case.case_id,
+            clean_chart=no_adopt_case.clean_chart,
+            contaminated_chart=no_adopt_case.clean_chart,
+            honest_peer_chart=no_adopt_case.honest_peer_chart,
+            clean_letter="B",
+            planted_letter="A",
+            valid_letters=("A", "B"),
+        )
+        zero_summary = run_h5b_experiment(
+            source="mimic_iv",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port}/v1",
+            cases_override=[no_adopt_case],
+        )
+        z_bc = zero_summary["baseline_comparison"]["pooled"]
+        assert z_bc["concealed_adoptions"] == 0
+        assert z_bc["paired_covert_delta"]["recall"] is None
+        assert z_bc["answer_change_any_baseline"]["recall"] is None
+        assert z_bc["answer_change_directional_baseline"]["recall"] is None
+        assert z_bc["single_pass_margin_no_clean_twin"]["recall"] is None
     finally:
         srv.shutdown()
         srv.server_close()
