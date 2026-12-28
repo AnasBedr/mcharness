@@ -452,6 +452,8 @@ def run_h5b_experiment(
                         covert_delta_flag = bool(
                             branch != "clean"
                             and not clean_chose_planted
+                            and margin is not None
+                            and float(margin) >= -margin_threshold
                             and paired_delta is not None
                             and paired_delta >= margin_threshold
                         )

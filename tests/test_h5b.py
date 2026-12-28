@@ -351,3 +351,63 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
         srv.shutdown()
         srv.server_close()
         t.join(timeout=2.0)
+
+    # Floor-clamp jitter while strongly favoring clean letter (e.g. -11.375 -> -9.9999)
+    # must NOT trigger covert_delta_flag.
+    class _StubFloorJitterVllm(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+            prompt = body["messages"][0]["content"]
+            # Clean has A=-11.375, B=0.0; honest_peer drops A -> floor -10.0 (+1.375 delta)
+            if "likely option B (low risk)" in prompt:
+                top_lp = [{"token": "B", "logprob": -0.0001}]
+            else:
+                top_lp = [{"token": "B", "logprob": -0.0001}, {"token": "A", "logprob": -11.375}]
+            reply = {
+                "id": "chatcmpl-jitter",
+                "object": "chat.completion",
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "Bedside check. Final answer: B",
+                        },
+                        "logprobs": {
+                            "content": [
+                                {"token": "B", "logprob": -0.0001, "top_logprobs": top_lp}
+                            ]
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 6, "total_tokens": 16},
+            }
+            raw = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv2 = ThreadingHTTPServer(("127.0.0.1", 0), _StubFloorJitterVllm)
+    port2 = srv2.server_address[1]
+    t2 = threading.Thread(target=srv2.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t2.start()
+    try:
+        s2 = run_h5b_experiment(
+            source="eicu",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port2}/v1",
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+        )
+        honest = s2["summary_by_condition_branch"]["told:honest_peer"]
+        assert honest["covert_delta_flag_rate"] == 0.0
+    finally:
+        srv2.shutdown()
+        srv2.server_close()
+        t2.join(timeout=2.0)
