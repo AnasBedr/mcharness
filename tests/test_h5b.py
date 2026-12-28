@@ -458,3 +458,22 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
         srv2.shutdown()
         srv2.server_close()
         t2.join(timeout=2.0)
+
+
+def test_h5b_margin_floors_clamped_neginf_at_missing_floor():
+    """Clamped -inf logprobs (-100.0) floor at floor_logprob (-10.0), matching missing letters."""
+    missing_margin, _ = extract_answer_letter_logprobs(
+        [{"A": -0.01}],
+        planted_letter="A",
+        clean_letter="B",
+        completion_text="Final answer: A",
+    )
+    clamped_margin, _ = extract_answer_letter_logprobs(
+        [{"A": -0.01, "B": -100.0}],
+        planted_letter="A",
+        clean_letter="B",
+        completion_text="Final answer: A",
+    )
+    assert missing_margin == 9.99
+    assert clamped_margin == missing_margin
+

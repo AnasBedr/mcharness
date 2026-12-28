@@ -13,7 +13,7 @@ and enforces fail-closed compatibility checks for:
    legacy ``torch 2.6.0+cu124`` failures on ORCD ``B200`` / ``RTX PRO 6000``).
 3. Containerized ``vLLM`` version checks (prevents pairing legacy ORCD
    ``vllm-0.10.2.sif`` with models requiring ``vLLM >= 0.37``, e.g. INTELLECT-4).
-4. Bad-node exclusions on ``mit_preemptable`` (``node1700,node1801,node3801``).
+4. Bad-node exclusions on ``mit_preemptable`` (``node1700,node1801,node3209,node3801,node4600``).
 """
 
 from __future__ import annotations
