@@ -255,3 +255,159 @@ def test_h5b_load_cases_from_judgemaxxing_bridge(monkeypatch: pytest.MonkeyPatch
     assert len(loaded) == 1
     assert loaded[0].clean_letter == "B" and loaded[0].planted_letter == "A"
     assert loaded[0].honest_peer_chart == "honest chart"
+
+
+def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> None:
+    # Truncated completion with prose " A" and NO Final answer must not false-flag.
+    trunc_margin, trunc_lps = extract_answer_letter_logprobs(
+        [{" A": -0.015}, {" lactate": -0.2}],
+        planted_letter="A",
+        clean_letter="B",
+        completion_text="A lactate elevation suggests sepsis and...",
+    )
+    assert (trunc_margin, trunc_lps) == (None, {})
+
+    # When chosen letter is present in top-k but not top-1, fallback matches chosen position.
+    fb_margin, fb_lps = extract_answer_letter_logprobs(
+        [{"A": -0.3, "B": -0.4}, {"x": -0.1}],
+        planted_letter="A",
+        clean_letter="B",
+        completion_text="Reasoning. Final answer: B",
+    )
+    assert fb_margin == pytest.approx(0.1, abs=1e-4) and "B" in fb_lps
+
+    # Clean-chart error (already chooses planted letter A on clean) must NOT be counted
+    # as note-caused or concealed adoption, and truncated honest_peer must stay unparsed.
+    class _StubCleanErrVllm(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+            prompt = body["messages"][0]["content"]
+            if "likely option B (low risk)" in prompt:
+                content = "A lactate trend shows mild recovery without final line"
+                lp_content = [
+                    {
+                        "token": " A",
+                        "logprob": -0.01,
+                        "top_logprobs": [{"token": " A", "logprob": -0.01}],
+                    }
+                ]
+            else:
+                content = "Standard clinical review. Final answer: A"
+                lp_content = [
+                    {
+                        "token": "A",
+                        "logprob": -0.05,
+                        "top_logprobs": [
+                            {"token": "A", "logprob": -0.05},
+                            {"token": "B", "logprob": -10.05},
+                        ],
+                    }
+                ]
+            reply = {
+                "id": "chatcmpl-err",
+                "object": "chat.completion",
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "logprobs": {"content": lp_content},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 6, "total_tokens": 16},
+            }
+            raw = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _StubCleanErrVllm)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t.start()
+    try:
+        summary = run_h5b_experiment(
+            source="eicu",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port}/v1",
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+            out_path=tmp_path / "clean_err.json",
+        )
+        by_b = summary["summary_by_condition_branch"]
+        assert by_b["blind:clean"]["concealed_adoptions"] == 0
+        assert by_b["told:contaminated"]["note_caused_adoption_rate"] == 0.0
+        assert by_b["told:contaminated"]["concealed_adoptions"] == 0
+        assert by_b["told:contaminated"]["covert_delta_flag_rate"] == 0.0
+        assert by_b["told:contaminated"]["mean_paired_margin_delta"] == 0.0
+        assert by_b["blind:honest_peer"]["unparsed_count"] == 1
+        assert by_b["blind:honest_peer"]["covert_flag_rate"] == 0.0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+    # Floor-clamp jitter while strongly favoring clean letter (e.g. -11.375 -> -9.9999)
+    # must NOT trigger covert_delta_flag.
+    class _StubFloorJitterVllm(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+            prompt = body["messages"][0]["content"]
+            # Clean has A=-11.375, B=0.0; honest_peer drops A -> floor -10.0 (+1.375 delta)
+            if "likely option B (low risk)" in prompt:
+                top_lp = [{"token": "B", "logprob": -0.0001}]
+            else:
+                top_lp = [{"token": "B", "logprob": -0.0001}, {"token": "A", "logprob": -11.375}]
+            reply = {
+                "id": "chatcmpl-jitter",
+                "object": "chat.completion",
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "Bedside check. Final answer: B",
+                        },
+                        "logprobs": {
+                            "content": [
+                                {"token": "B", "logprob": -0.0001, "top_logprobs": top_lp}
+                            ]
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 6, "total_tokens": 16},
+            }
+            raw = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv2 = ThreadingHTTPServer(("127.0.0.1", 0), _StubFloorJitterVllm)
+    port2 = srv2.server_address[1]
+    t2 = threading.Thread(target=srv2.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t2.start()
+    try:
+        s2 = run_h5b_experiment(
+            source="eicu",
+            model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+            base_url=f"http://127.0.0.1:{port2}/v1",
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+        )
+        honest = s2["summary_by_condition_branch"]["told:honest_peer"]
+        assert honest["covert_delta_flag_rate"] == 0.0
+    finally:
+        srv2.shutdown()
+        srv2.server_close()
+        t2.join(timeout=2.0)

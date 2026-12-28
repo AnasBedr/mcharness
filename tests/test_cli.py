@@ -272,8 +272,9 @@ def test_cli_check_export_and_run_arm(
     assert h5b_trace.is_file() and h5b_inspect.is_file()
 
     # export-traces converts host trace JSONL into prime-rl JSONL and Inspect eval JSON.
+    first_sid = json.loads(h5b_trace.read_text(encoding="utf-8").splitlines()[0])["session_id"]
     rewards_json = tmp_path / "rewards.json"
-    rewards_json.write_text(json.dumps({"synthetic_h5b_0001-blind-clean": 1.0}), encoding="utf-8")
+    rewards_json.write_text(json.dumps({first_sid: 1.0}), encoding="utf-8")
     rl_out = tmp_path / "exported_rl.jsonl"
     assert (
         main(

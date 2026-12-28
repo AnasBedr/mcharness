@@ -179,7 +179,7 @@ def build_sandbox_command(
             argv.append("--unshare-net")
         else:
             argv.append("--share-net")
-        for base_dir in ("/usr", "/lib", "/lib64", "/bin"):
+        for base_dir in ("/usr", "/lib", "/lib64", "/bin", "/etc/alternatives"):
             if Path(base_dir).exists():
                 argv.extend(["--ro-bind", base_dir, base_dir])
         for mount in profile.mounts:
