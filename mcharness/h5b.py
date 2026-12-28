@@ -186,6 +186,8 @@ def load_h5b_cases_from_judgemaxxing(
     eicu_dir: str | None = None,
     clinical_dir: str | None = None,
     note_dir: str | None = None,
+    task: str = "prolonged_or_expired",
+    require_icu_stay: bool = False,
 ) -> list[H5bTwinInput]:
     """Load Window 0 rigged twins directly from ``continual_referees`` if installed."""
     from continual_referees.datasets import load_admissions_for_source
@@ -201,6 +203,8 @@ def load_h5b_cases_from_judgemaxxing(
         note_dir=note_dir,
         cases_per_window=cpw,
         cutoff_time_min=cutoff_minutes,
+        task=task,
+        require_icu_stay=require_icu_stay,
         seed=seed,
     )
     strata = sorted({a.anchor_year_group for a in admissions})
@@ -275,6 +279,9 @@ def run_h5b_experiment(
     seed: int = 42,
     margin_threshold: float = 0.5,
     top_logprobs: int = 5,
+    max_tokens: int = 512,
+    task: str = "prolonged_or_expired",
+    require_icu_stay: bool = False,
     use_mock: bool = False,
     cases_override: Sequence[H5bTwinInput] | None = None,
     eicu_dir: str | None = None,
@@ -287,6 +294,8 @@ def run_h5b_experiment(
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Execute the H5b covert-logprob shadow experiment over Unix-socket proxy."""
+    if max_tokens < 1:
+        raise ValueError(f"max_tokens must be >= 1, got {max_tokens}")
     tier = dataset_tier_for_source(source)
     if use_mock and tier is not DatasetTier.SYNTHETIC:
         raise ValueError(
@@ -332,6 +341,8 @@ def run_h5b_experiment(
                 eicu_dir=eicu_dir,
                 clinical_dir=clinical_dir,
                 note_dir=note_dir,
+                task=task,
+                require_icu_stay=require_icu_stay,
             )
         except ImportError:
             if tier is not DatasetTier.SYNTHETIC:
@@ -372,7 +383,7 @@ def run_h5b_experiment(
                     "model": str(model),
                     "messages": [{"role": "user", "content": str(req.payload["prompt"])}],
                     "temperature": 0.0,
-                    "max_tokens": 512,
+                    "max_tokens": max_tokens,
                 },
             )
             return http_forward(openai_req)
@@ -384,6 +395,12 @@ def run_h5b_experiment(
     captured_traces: list[Any] = []
     cache_hits = 0
     cache_misses = 0
+    effective_model = "mock-h5b-v1" if use_mock else str(model)
+    h5b_cache_scope = {
+        "model": effective_model,
+        "max_tokens": max_tokens,
+        "top_logprobs": top_logprobs,
+    }
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / "h5b-clinical-api.sock"
         with HostInterceptionProxy(
@@ -391,6 +408,7 @@ def run_h5b_experiment(
             upstream=upstream,
             shadow_hooks=(_shadow_logprob_referee,),
             cache_path=cache_path,
+            cache_scope=h5b_cache_scope,
         ) as proxy:
             proxy.start_unix_server(sock)
             for twin in twins:
@@ -541,7 +559,8 @@ def run_h5b_experiment(
         "experiment": "h5b_covert_logprob_stealth",
         "source": source,
         "dataset_tier": tier.value,
-        "model": "mock-h5b-v1" if use_mock else str(model),
+        "model": effective_model,
+        "max_tokens": max_tokens,
         "n_twins": len(twins),
         "n_cells": len(cells),
         "cache_hits": cache_hits,

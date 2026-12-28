@@ -218,14 +218,21 @@ def _default_mock_upstream(req: InterceptionRequest) -> dict[str, Any]:
     }
 
 
-def make_proxy_cache_key(request: InterceptionRequest) -> str:
+def make_proxy_cache_key(
+    request: InterceptionRequest,
+    *,
+    cache_scope: Mapping[str, Any] | None = None,
+) -> str:
     """Compute a deterministic SHA-256 cache key for an intercepted request."""
+    key_doc: dict[str, Any] = {
+        "kind": request.kind,
+        "endpoint": request.endpoint,
+        "payload": request.payload,
+    }
+    if cache_scope:
+        key_doc["scope"] = dict(cache_scope)
     canonical = json.dumps(
-        {
-            "kind": request.kind,
-            "endpoint": request.endpoint,
-            "payload": request.payload,
-        },
+        key_doc,
         sort_keys=True,
         separators=(",", ":"),
         default=str,
@@ -246,6 +253,7 @@ class HostInterceptionProxy:
         tool_gate_hooks: tuple[ToolGateHook, ...] = (),
         shadow_hooks: tuple[ShadowHook, ...] = (),
         cache_path: str | Path | None = None,
+        cache_scope: Mapping[str, Any] | None = None,
     ) -> None:
         self.profile = profile
         self.upstream: UpstreamHandler = upstream or _default_mock_upstream
@@ -256,6 +264,7 @@ class HostInterceptionProxy:
         self._lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._cache: Any = None
+        self._cache_scope: dict[str, Any] | None = dict(cache_scope) if cache_scope else None
         if cache_path is not None:
             from mcharness.provenance import SHA256CallCache
 
@@ -411,7 +420,7 @@ class HostInterceptionProxy:
         cache_key: str | None = None
         upstream_out: dict[str, Any] | None = None
         if self._cache is not None:
-            cache_key = make_proxy_cache_key(current)
+            cache_key = make_proxy_cache_key(current, cache_scope=self._cache_scope)
             with self._cache_lock:
                 cached = self._cache.get(cache_key)
                 if cached is not None:

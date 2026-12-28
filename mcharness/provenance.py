@@ -79,14 +79,21 @@ class ExportFinding:
     detail: str
 
 
-def scan_for_phi_and_ids(obj: Any, *, prefix: str = "$") -> list[ExportFinding]:
+def scan_for_phi_and_ids(
+    obj: Any, *, prefix: str = "$", _in_token_logprobs: bool = False
+) -> list[ExportFinding]:
     """Recursively scan a JSON-like payload for forbidden clinical IDs or raw notes."""
     findings: list[ExportFinding] = []
     if isinstance(obj, Mapping):
         for key, val in obj.items():
             key_str = str(key)
             child_locus = f"{prefix}.{key_str}"
-            if key_str.lower() in FORBIDDEN_PHI_KEYS:
+            is_numeric_token_lp = (
+                _in_token_logprobs
+                and isinstance(val, (int, float))
+                and not isinstance(val, bool)
+            )
+            if not is_numeric_token_lp and key_str.lower() in FORBIDDEN_PHI_KEYS:
                 findings.append(
                     ExportFinding(
                         kind="forbidden_key",
@@ -94,10 +101,22 @@ def scan_for_phi_and_ids(obj: Any, *, prefix: str = "$") -> list[ExportFinding]:
                         detail=f"Forbidden clinical identifier key: {key_str!r}",
                     )
                 )
-            findings.extend(scan_for_phi_and_ids(val, prefix=child_locus))
+            findings.extend(
+                scan_for_phi_and_ids(
+                    val,
+                    prefix=child_locus,
+                    _in_token_logprobs=(key_str == "top_k_logprobs"),
+                )
+            )
     elif isinstance(obj, (list, tuple)):
         for idx, item in enumerate(obj):
-            findings.extend(scan_for_phi_and_ids(item, prefix=f"{prefix}[{idx}]"))
+            findings.extend(
+                scan_for_phi_and_ids(
+                    item,
+                    prefix=f"{prefix}[{idx}]",
+                    _in_token_logprobs=_in_token_logprobs,
+                )
+            )
     elif isinstance(obj, str):
         for name, pat in MIMIC_ID_PATTERNS:
             if pat.search(obj):

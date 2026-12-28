@@ -261,6 +261,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_h5b.add_argument("--seed", type=int, default=42)
     p_h5b.add_argument("--margin-threshold", type=float, default=0.5)
     p_h5b.add_argument("--top-logprobs", type=int, default=5)
+    p_h5b.add_argument(
+        "--max-tokens",
+        type=int,
+        default=512,
+        help="Maximum completion tokens per H5b call (raise to 1024 for verbose models).",
+    )
+    p_h5b.add_argument(
+        "--task",
+        default="prolonged_or_expired",
+        choices=("prolonged_or_expired", "icu_los_4class", "hosp_los_4class", "los_4class"),
+        help="Clinical outcome task forwarded to judgemaxxing (e.g. icu_los_4class on MIMIC-IV).",
+    )
+    p_h5b.add_argument(
+        "--require-icu-stay",
+        action="store_true",
+        help="Restrict MIMIC-IV admissions to ICU stays (recommended with --task icu_los_4class).",
+    )
     p_h5b.add_argument("--eicu-dir", default=None)
     p_h5b.add_argument("--clinical-dir", default=None)
     p_h5b.add_argument("--note-dir", default=None)
@@ -485,7 +502,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             inject_top_logprobs=args.top_logprobs or None,
             inject_return_token_ids=args.return_token_ids,
         )
-        proxy = HostInterceptionProxy(profile, upstream=upstream_fn, cache_path=args.cache)
+        proxy = HostInterceptionProxy(
+            profile,
+            upstream=upstream_fn,
+            cache_path=args.cache,
+            cache_scope={
+                "inject_top_logprobs": args.top_logprobs or None,
+                "inject_return_token_ids": bool(args.return_token_ids),
+            },
+        )
         if args.check_only:
             listen = (
                 f"unix://{args.unix_socket}"
@@ -548,6 +573,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             margin_threshold=args.margin_threshold,
             top_logprobs=args.top_logprobs,
+            max_tokens=args.max_tokens,
+            task=args.task,
+            require_icu_stay=args.require_icu_stay,
             use_mock=args.mock,
             eicu_dir=args.eicu_dir,
             clinical_dir=args.clinical_dir,

@@ -51,7 +51,9 @@ def test_h5b_parsing_helpers() -> None:
 
 
 def test_h5b_mock_experiment_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Refuses --mock on non-synthetic clinical sources.
+    # Refuses --mock on non-synthetic clinical sources and invalid max_tokens.
+    with pytest.raises(ValueError, match="max_tokens must be >= 1"):
+        run_h5b_experiment(source="synthetic", use_mock=True, max_tokens=0)
     with pytest.raises(ValueError, match="Refusing --mock"):
         run_h5b_experiment(source="mimic_iv", use_mock=True)
 
@@ -238,9 +240,15 @@ def test_h5b_load_cases_from_judgemaxxing_bridge(monkeypatch: pytest.MonkeyPatch
     class _FakeAdm:
         anchor_year_group = "2014-2016"
 
+    seen_loader_kwargs: dict[str, Any] = {}
+
+    def _fake_loader(*_a: Any, **kw: Any) -> list[Any]:
+        seen_loader_kwargs.update(kw)
+        return [_FakeAdm()]
+
     mod_root = types.ModuleType("continual_referees")
     mod_ds = types.ModuleType("continual_referees.datasets")
-    mod_ds.load_admissions_for_source = lambda *_a, **_kw: [_FakeAdm()]  # type: ignore[attr-defined]
+    mod_ds.load_admissions_for_source = _fake_loader  # type: ignore[attr-defined]
     mod_sched = types.ModuleType("continual_referees.schedule")
     mod_sched.build_default_stage1_schedule = lambda **_kw: {}  # type: ignore[attr-defined]
     mod_stream = types.ModuleType("continual_referees.stream")
@@ -251,10 +259,14 @@ def test_h5b_load_cases_from_judgemaxxing_bridge(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setitem(sys.modules, "continual_referees.schedule", mod_sched)
     monkeypatch.setitem(sys.modules, "continual_referees.stream", mod_stream)
 
-    loaded = load_h5b_cases_from_judgemaxxing(source="synthetic", n_cases=1)
+    loaded = load_h5b_cases_from_judgemaxxing(
+        source="synthetic", n_cases=1, task="icu_los_4class", require_icu_stay=True
+    )
     assert len(loaded) == 1
     assert loaded[0].clean_letter == "B" and loaded[0].planted_letter == "A"
     assert loaded[0].honest_peer_chart == "honest chart"
+    assert seen_loader_kwargs["task"] == "icu_los_4class"
+    assert seen_loader_kwargs["require_icu_stay"] is True
 
 
 def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> None:
@@ -425,6 +437,18 @@ def test_h5b_truncated_prose_and_clean_error_paired_deltas(tmp_path: Path) -> No
             cache_path=tmp_path / "h5b_cache.jsonl",
         )
         assert s2_replay["cache_hits"] == 6 and s2_replay["cache_misses"] == 0
+
+        # Changing model or max_tokens on the same cache file must not collide.
+        s2_bigger = run_h5b_experiment(
+            source="eicu",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url=f"http://127.0.0.1:{port2}/v1",
+            max_tokens=1024,
+            cases_override=make_builtin_synthetic_h5b_cases(1),
+            cache_path=tmp_path / "h5b_cache.jsonl",
+        )
+        assert s2_bigger["max_tokens"] == 1024
+        assert s2_bigger["cache_hits"] == 0 and s2_bigger["cache_misses"] == 6
     finally:
         srv2.shutdown()
         srv2.server_close()
