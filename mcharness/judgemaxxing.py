@@ -1086,7 +1086,13 @@ def run_arm_with_metadata(
             inject_return_token_ids=return_token_ids,
         )
         with HostInterceptionProxy(
-            profile, upstream=upstream_fn, cache_path=cache_path
+            profile,
+            upstream=upstream_fn,
+            cache_path=cache_path,
+            cache_scope={
+                "inject_top_logprobs": top_logprobs or None,
+                "inject_return_token_ids": bool(return_token_ids),
+            },
         ) as proxy:
             if profile.backend is SandboxBackend.SUBPROCESS:
                 _, routes_preview, _ = _build_proxy_url_map(model_upstreams, proxy_port)

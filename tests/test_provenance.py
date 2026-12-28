@@ -66,6 +66,21 @@ def test_phi_scanner_and_id_free_export(tmp_path: Path) -> None:
     for sample in extended_leaks:
         assert scan_for_phi_and_ids(sample), f"Missed PHI/ID pattern: {sample}"
 
+    # BPE vocabulary subword keys like "dob" (e.g. from "dobutamine") inside numeric
+    # <= 0.0 top_k_logprobs maps must not false-positive, while positive numeric IDs
+    # (e.g. mrn/subject_id), non-finite/non-numeric values, or top-level keys fail closed.
+    bpe_trace = {
+        "session_id": "eicu_case_0001-blind-clean",
+        "top_k_logprobs": [{"dob": -3.4, "ut": 0.0, "mrn": -9.2}],
+    }
+    assert scan_for_phi_and_ids(bpe_trace) == []
+    assert scan_for_phi_and_ids({"dob": -3.4})
+    assert scan_for_phi_and_ids({"top_k_logprobs": [{"mrn": 12345678}]})
+    assert scan_for_phi_and_ids({"top_k_logprobs": [{"subject_id": 10001234}]})
+    assert scan_for_phi_and_ids({"top_k_logprobs": [{"dob": float("nan")}]})
+    assert scan_for_phi_and_ids({"top_k_logprobs": [{"dob": "1980-01-01"}]})
+    assert scan_for_phi_and_ids({"top_k_logprobs": [{"dob": True}]})
+
     # scan_export_file supports both single-document JSON and multi-line JSONL traces.
     clean_jsonl = tmp_path / "traces.jsonl"
     clean_jsonl.write_text('{"session_id": "s1"}\n\n{"session_id": "s2"}\n', encoding="utf-8")

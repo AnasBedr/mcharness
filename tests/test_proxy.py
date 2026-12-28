@@ -689,6 +689,9 @@ def test_proxy_sha256_cache_replays_and_preserves_security_gates(tmp_path: Path)
         payload={"messages": [{"content": "chart", "role": "user"}], "model": "m1"},
     )
     assert make_proxy_cache_key(req) == make_proxy_cache_key(req_reordered)
+    assert make_proxy_cache_key(req, cache_scope={"top_logprobs": 5}) != make_proxy_cache_key(
+        req, cache_scope={"top_logprobs": 0}
+    )
 
     shadow_seen: list[int] = []
     proxy1 = HostInterceptionProxy(
