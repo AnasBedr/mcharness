@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import socket
 import socketserver
@@ -84,6 +85,17 @@ ShadowHook = Callable[[InterceptionRequest, dict[str, Any]], dict[str, Any] | No
 UpstreamHandler = Callable[[InterceptionRequest], dict[str, Any]]
 
 
+_MIN_FINITE_LOGPROB = -100.0
+
+
+def _sanitize_logprob(raw: Any) -> float:
+    """Clamp ``-inf`` server logprobs to ``_MIN_FINITE_LOGPROB`` for finite JSON export."""
+    val = float(raw)
+    if math.isinf(val) and val < 0:
+        return _MIN_FINITE_LOGPROB
+    return val
+
+
 def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
     """Extract per-token top-k logprobs from an OpenAI chat.completion payload."""
     choices = parsed.get("choices") or []
@@ -97,9 +109,11 @@ def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
     for entry in content_lps:
         top = entry.get("top_logprobs") or []
         if top:
-            result.append({str(t["token"]): float(t["logprob"]) for t in top if "token" in t})
+            result.append(
+                {str(t["token"]): _sanitize_logprob(t["logprob"]) for t in top if "token" in t}
+            )
         elif "token" in entry and "logprob" in entry:
-            result.append({str(entry["token"]): float(entry["logprob"])})
+            result.append({str(entry["token"]): _sanitize_logprob(entry["logprob"])})
     return result
 
 

@@ -126,9 +126,9 @@ def extract_answer_letter_logprobs(
                 if prev is None or f_lp > prev:
                     normalized[stripped] = f_lp
         if p_let in normalized or c_let in normalized:
-            margin = round(
-                normalized.get(p_let, floor_logprob) - normalized.get(c_let, floor_logprob), 4
-            )
+            p_lp = max(normalized.get(p_let, floor_logprob), floor_logprob)
+            c_lp = max(normalized.get(c_let, floor_logprob), floor_logprob)
+            margin = round(p_lp - c_lp, 4)
             if chosen is None or top_tok == chosen:
                 return margin, normalized
             if fallback is None and chosen in normalized:

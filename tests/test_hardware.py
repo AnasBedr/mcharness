@@ -186,6 +186,8 @@ def test_select_hardware_and_arm_routing() -> None:
     )
     assert "#SBATCH --partition=mit_preemptable" in arm_a_pre
     assert f"#SBATCH --exclude={','.join(ORCD_PREEMPTABLE_EXCLUDE)}" in arm_a_pre
+    assert "node3209" in ORCD_PREEMPTABLE_EXCLUDE
+    assert "node4600" in ORCD_PREEMPTABLE_EXCLUDE
 
     # Override to non-SLURM host fails closed on render_orcd_sbatch.
     with pytest.raises(ValueError, match="not a MIT ORCD SLURM target"):

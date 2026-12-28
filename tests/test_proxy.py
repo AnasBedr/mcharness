@@ -693,6 +693,34 @@ def test_proxy_sha256_cache_replays_and_preserves_security_gates(tmp_path: Path)
         req, cache_scope={"top_logprobs": 0}
     )
 
+    # -inf server logprobs under keys like "dob" are clamped to finite -100.0 so trace
+    # export stays valid JSON and passes finite <= 0.0 PHI checks, while +inf is untouched.
+    from mcharness.provenance import scan_for_phi_and_ids
+    from mcharness.proxy import _extract_openai_logprobs
+
+    clamped = _extract_openai_logprobs(
+        {
+            "choices": [
+                {
+                    "logprobs": {
+                        "content": [
+                            {
+                                "token": "dob",
+                                "logprob": float("-inf"),
+                                "top_logprobs": [
+                                    {"token": "dob", "logprob": float("-inf")},
+                                    {"token": "A", "logprob": -0.1},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    assert clamped == [{"dob": -100.0, "A": -0.1}]
+    assert scan_for_phi_and_ids({"top_k_logprobs": clamped}) == []
+
     shadow_seen: list[int] = []
     proxy1 = HostInterceptionProxy(
         profile,
