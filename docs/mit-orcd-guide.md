@@ -11,6 +11,7 @@ To avoid maintaining two parallel MIT ORCD guides that drift out of sync, this p
 - **Credentialed clinical datasets (`mimic_iv`, `eicu_full`, `insilico`)** are strictly restricted to approved institutional **MIT ORCD** profiles (`allows_credentialed_data=True` on `mit_orcd` only; external cloud GPUs and personal laptops are hard-blocked).
 - Credentialed runs must only talk to **local open-weight model servers** (`vLLM`, `llama.cpp`, `Ollama`, or local `transformers`) inside zero-egress containers (`--net --network=none`), never hosted cloud AI APIs.
 - Only public open-access `eicu` (eICU-CRD Demo v2.0.1) may opt in to allowlisted frontier APIs (H6 only, via `--allow-remote-api` plus explicit `--allowed-host`).
+- On credentialed runs, `--cache` and `--trace-out` files are readable and writable only by you (`0600`), whatever your `umask`.
 
 ## 2. Guardrails Enforced Automatically by `mcharness render-sbatch`
 

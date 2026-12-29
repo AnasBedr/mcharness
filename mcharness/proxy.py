@@ -15,9 +15,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import socket
 import socketserver
+import stat
 import threading
 import time
 import urllib.error
@@ -27,9 +29,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
-from mcharness.config import IsolationProfile
+from mcharness.config import DatasetTier, IsolationProfile
 
 _ROUTE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -88,6 +90,29 @@ UpstreamHandler = Callable[[InterceptionRequest], dict[str, Any]]
 
 
 _MIN_FINITE_LOGPROB = -100.0
+
+
+def open_append(path: Path, *, private: bool) -> TextIO:
+    """Open a text file for appending, creating parent directories.
+
+    With ``private``, only the owner can read or write the file, whatever the umask.
+    An existing file that others can access is restricted, or refused if it can't be.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not private:
+        return path.open("a", encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISREG(mode) and mode & 0o077:
+            os.fchmod(fd, 0o600)
+    except OSError as exc:
+        os.close(fd)
+        raise PermissionError(
+            f"{path} can be accessed by other users and its permissions could not be "
+            "restricted. Use a file you own for CREDENTIALED runs."
+        ) from exc
+    return os.fdopen(fd, "a", encoding="utf-8")
 
 
 def _sanitize_logprob(raw: Any) -> float:
@@ -286,6 +311,7 @@ class HostInterceptionProxy:
         cache_scope: Mapping[str, Any] | None = None,
     ) -> None:
         self.profile = profile
+        self._private_files = profile.dataset_tier is DatasetTier.CREDENTIALED
         self.upstream: UpstreamHandler = upstream or _default_mock_upstream
         self.stop_hooks = list(stop_hooks)
         self.intercept_hooks = list(intercept_hooks)
@@ -298,7 +324,7 @@ class HostInterceptionProxy:
         if cache_path is not None:
             from mcharness.provenance import SHA256CallCache
 
-            self._cache = SHA256CallCache(cache_path)
+            self._cache = SHA256CallCache(cache_path, private=self._private_files)
         self.cache_hits = 0
         self.cache_misses = 0
         self._traces: list[TraceRecord] = []
@@ -636,6 +662,8 @@ class HostInterceptionProxy:
             inject_top_logprobs=inject_top_logprobs,
             inject_return_token_ids=inject_return_token_ids,
         )
+        if trace_out is not None and self._private_files:
+            open_append(Path(trace_out), private=True).close()
         server = _ThreadedOpenAIHttpServer(
             (host, port),
             _OpenAIHttpHandler,
@@ -690,6 +718,8 @@ class HostInterceptionProxy:
             inject_top_logprobs=inject_top_logprobs,
             inject_return_token_ids=inject_return_token_ids,
         )
+        if trace_out is not None and self._private_files:
+            open_append(Path(trace_out), private=True).close()
         path = Path(socket_path)
         if path.exists():
             path.unlink()
@@ -994,8 +1024,9 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
         if self.server.trace_out is not None:
             record_line = json.dumps(trace.to_dict(), sort_keys=True) + "\n"
             with self.server.trace_lock:
-                self.server.trace_out.parent.mkdir(parents=True, exist_ok=True)
-                with self.server.trace_out.open("a", encoding="utf-8") as fh:
+                with open_append(
+                    self.server.trace_out, private=self.server.proxy._private_files
+                ) as fh:
                     fh.write(record_line)
 
         if resp.status == "error":
