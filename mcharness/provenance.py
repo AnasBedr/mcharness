@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mcharness.proxy import TraceRecord
+from mcharness.proxy import TraceRecord, open_append
 
 # Mirrors criticaldata/judgemaxxing/continual_referees/degeneracy.py guards.
 FORBIDDEN_PHI_KEYS: frozenset[str] = frozenset(
@@ -370,10 +370,17 @@ def make_call_cache_key(
 
 
 class SHA256CallCache:
-    """Append-only SHA-256 JSONL cache for deterministic offline replay."""
+    """Append-only SHA-256 JSONL cache for deterministic offline replay.
 
-    def __init__(self, path: str | Path) -> None:
+    With ``private``, the file is readable and writable only by its owner.
+    """
+
+    def __init__(self, path: str | Path, *, private: bool = False) -> None:
         self.path = Path(path)
+        self.private = private
+        if private:
+            # Fail before the run starts, not on the first write.
+            open_append(self.path, private=True).close()
         self._entries: dict[str, dict[str, Any]] = {}
         if self.path.exists():
             for line in self.path.read_text(encoding="utf-8").splitlines():
@@ -388,8 +395,7 @@ class SHA256CallCache:
     def put(self, cache_key: str, response: Mapping[str, Any]) -> None:
         record = {"cache_key": cache_key, "response": dict(response)}
         self._entries[cache_key] = record
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
+        with open_append(self.path, private=self.private) as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")
 
     def __len__(self) -> int:
