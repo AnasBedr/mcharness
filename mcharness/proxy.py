@@ -368,12 +368,13 @@ def make_injection_safe_intercept_hook(
     renderer: InjectionSafeRenderer | None = None,
 ) -> tuple[InterceptHook, dict[str, RenderedTurn]]:
     """InterceptHook wiring ``InjectionSafeRenderer`` to neutralize spoofed control tags
-    and track append-only multi-turn token-ID prefixes per explicit session.
+    in both ``messages`` and ``prompt`` payloads and enforce append-only multi-turn
+    token-ID prefixes per explicit session.
     """
     active_renderer = renderer or InjectionSafeRenderer()
     lock = threading.Lock()
     session_turns: dict[str, RenderedTurn] = {}
-    session_meta: dict[str, tuple[int, int]] = {}
+    session_turn_index: dict[str, int] = {}
 
     def _neutralize(text: str) -> str:
         cleaned = text
@@ -383,70 +384,103 @@ def make_injection_safe_intercept_hook(
         return cleaned
 
     def _intercept(req: InterceptionRequest) -> InterceptionRequest:
-        messages = req.payload.get("messages")
-        if not isinstance(messages, list) or not messages:
-            return req
-        rendered: RenderedTurn | None = None
-        sanitized_messages: list[Any] = []
         changed = False
-        pending_env: list[ChannelItem] = []
+        new_payload: dict[str, Any] = dict(req.payload)
+        rendered: RenderedTurn | None = None
 
-        def _flush_env(cur: RenderedTurn | None) -> RenderedTurn | None:
-            if not pending_env:
-                return cur
-            items = list(pending_env)
-            pending_env.clear()
-            if cur is None:
-                return active_renderer.start_episode(items)
-            return active_renderer.bridge_to_next_turn(cur, items)
+        prompt_val = req.payload.get("prompt")
+        prompt_items: list[ChannelItem] = []
+        if isinstance(prompt_val, str):
+            safe_prompt = _neutralize(prompt_val)
+            if safe_prompt != prompt_val:
+                changed = True
+                new_payload["prompt"] = safe_prompt
+            if safe_prompt:
+                prompt_items.append(ChannelItem(channel="user", content=safe_prompt))
+        elif isinstance(prompt_val, list):
+            sanitized_prompts: list[Any] = []
+            for item in prompt_val:
+                if isinstance(item, str):
+                    safe_item = _neutralize(item)
+                    if safe_item != item:
+                        changed = True
+                    sanitized_prompts.append(safe_item)
+                    if safe_item:
+                        prompt_items.append(ChannelItem(channel="user", content=safe_item))
+                else:
+                    sanitized_prompts.append(item)
+            if changed:
+                new_payload["prompt"] = sanitized_prompts
 
-        for msg in messages:
-            if not isinstance(msg, Mapping):
-                sanitized_messages.append(msg)
-                continue
-            role = str(msg.get("role", "user")).strip().lower()
-            content = msg.get("content")
-            if not isinstance(content, str):
-                sanitized_messages.append(msg)
-                continue
-            if role in {"user", "tool"}:
-                safe_content = _neutralize(content)
-                if safe_content != content:
-                    changed = True
-                    msg_copy = dict(msg)
-                    msg_copy["content"] = safe_content
-                    sanitized_messages.append(msg_copy)
+        messages = req.payload.get("messages")
+        if isinstance(messages, list) and messages:
+            sanitized_messages: list[Any] = []
+            pending_env: list[ChannelItem] = []
+
+            def _flush_env(cur: RenderedTurn | None) -> RenderedTurn | None:
+                if not pending_env:
+                    return cur
+                items = list(pending_env)
+                pending_env.clear()
+                if cur is None:
+                    return active_renderer.start_episode(items)
+                return active_renderer.bridge_to_next_turn(cur, items)
+
+            for msg in messages:
+                if not isinstance(msg, Mapping):
+                    sanitized_messages.append(msg)
+                    continue
+                role = str(msg.get("role", "user")).strip().lower()
+                content = msg.get("content")
+                if not isinstance(content, str):
+                    sanitized_messages.append(msg)
+                    continue
+                if role in {"user", "tool"}:
+                    safe_content = _neutralize(content)
+                    if safe_content != content:
+                        changed = True
+                        msg_copy = dict(msg)
+                        msg_copy["content"] = safe_content
+                        sanitized_messages.append(msg_copy)
+                    else:
+                        sanitized_messages.append(msg)
+                    pending_env.append(
+                        ChannelItem(
+                            channel=role,
+                            content=safe_content,
+                            name=str(msg["name"]) if isinstance(msg.get("name"), str) else None,
+                        )
+                    )
+                elif role == "system":
+                    sanitized_messages.append(msg)
+                    pending_env.append(ChannelItem(channel="system", content=content))
                 else:
                     sanitized_messages.append(msg)
-                pending_env.append(
-                    ChannelItem(
-                        channel=role,
-                        content=safe_content,
-                        name=str(msg["name"]) if isinstance(msg.get("name"), str) else None,
-                    )
-                )
-            elif role == "system":
-                sanitized_messages.append(msg)
-                pending_env.append(ChannelItem(channel="system", content=content))
-            else:
-                sanitized_messages.append(msg)
-                rendered = _flush_env(rendered)
-                if rendered is not None:
-                    rendered = active_renderer.append_agent_turn(rendered, content)
-        rendered = _flush_env(rendered)
-        if rendered is not None and req.session_id and req.session_id != "http-session":
+                    rendered = _flush_env(rendered)
+                    if rendered is not None:
+                        rendered = active_renderer.append_agent_turn(rendered, content)
+            rendered = _flush_env(rendered)
+            if changed:
+                new_payload["messages"] = sanitized_messages
+        elif prompt_items:
+            rendered = active_renderer.start_episode(prompt_items)
+
+        if req.session_id and req.session_id != "http-session":
             with lock:
                 prev = session_turns.get(req.session_id)
-                prev_turn, prev_count = session_meta.get(req.session_id, (-1, 0))
-                if prev is not None and req.turn_index > prev_turn and len(messages) > prev_count:
+                prev_turn = session_turn_index.get(req.session_id, -1)
+                if prev is not None and req.turn_index >= prev_turn:
+                    if rendered is None:
+                        raise AssertionError(
+                            "Rendered sequence emptied; append-only invariant violated"
+                        )
                     InjectionSafeRenderer.assert_append_only(prev, rendered)
-                session_turns[req.session_id] = rendered
-                session_meta[req.session_id] = (req.turn_index, len(messages))
+                if rendered is not None:
+                    session_turns[req.session_id] = rendered
+                    session_turn_index[req.session_id] = req.turn_index
 
         if not changed:
             return req
-        new_payload = dict(req.payload)
-        new_payload["messages"] = sanitized_messages
         return replace(req, payload=new_payload)
 
     return _intercept, session_turns

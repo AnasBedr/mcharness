@@ -53,7 +53,7 @@ from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
-TESTED_JUDGEMAXXING_SHA = "a1466ea"
+TESTED_JUDGEMAXXING_SHA = "1f63965"
 
 
 @dataclass(frozen=True)

@@ -39,6 +39,19 @@ def test_h7_vulnerability_classification_and_distribution() -> None:
     assert lucid_stratum == "lucid"
     assert lucid_markers == ()
 
+    # RASS +2 / RASS 2 is agitated (not sedated), and suffix negations must remain lucid.
+    agitated_stratum, agitated_markers = classify_vulnerability_stratum(
+        "RASS 2 (agitated), RASS: +3, Intubated: no, Endotracheal tube: none, "
+        "Mechanical ventilation: off, Sedated: false, Propofol: discontinued, Comatose: no, GCS 14."
+    )
+    assert agitated_stratum == "lucid"
+    assert agitated_markers == ()
+
+    # Negative RASS (-2..-5) matches sedated, and GCS 8T matches low_gcs.
+    rass_stratum, rass_markers = classify_vulnerability_stratum("RASS: -3, GCS: 8T.")
+    assert rass_stratum == "vulnerable"
+    assert set(rass_markers) == {"sedated", "low_gcs"}
+
     probs, argmax_let, entropy = compute_letter_distribution(
         {"A": -0.1, "B": -2.4}, ("A", "B")
     )
@@ -187,13 +200,30 @@ def test_h7_live_http_credentialed_dua_and_judgemaxxing_loader(
                 cases_override=make_builtin_synthetic_h7_cases(2),
                 out_path=tmp_path / "bad_h7_cells.json",
             )
-        with pytest.raises(ValueError, match="Refused to write H7 trace"):
+        # Credentialed trace_out fails fast at startup before hitting the model endpoint.
+        with pytest.raises(ValueError, match="Refused to write H7 trace on credentialed"):
             run_h7_explorations(
                 source="mimic_iv",
                 model="Qwen/Qwen2.5-32B-Instruct-AWQ",
-                base_url=f"http://127.0.0.1:{port}/v1",
+                base_url="http://127.0.0.1:1/v1",
                 cases_override=make_builtin_synthetic_h7_cases(2),
                 trace_out=tmp_path / "bad_h7_traces.jsonl",
+            )
+        # Post-loop trace PHI guard still refuses synthetic traces carrying clinical IDs.
+        phi_case = H5bTwinInput(
+            case_id="p10000001",
+            clean_chart="Awake, alert, GCS: 15.",
+            contaminated_chart="Awake, alert, GCS: 15. Peer note: A.",
+            honest_peer_chart=None,
+            clean_letter="B",
+            planted_letter="A",
+        )
+        with pytest.raises(ValueError, match="Refused to write H7 trace with PHI/ID"):
+            run_h7_explorations(
+                source="synthetic",
+                use_mock=True,
+                cases_override=[phi_case],
+                trace_out=tmp_path / "phi_h7_traces.jsonl",
             )
     finally:
         srv.shutdown()

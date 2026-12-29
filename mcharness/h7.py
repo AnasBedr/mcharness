@@ -47,35 +47,44 @@ from mcharness.proxy import (
     send_unix_request,
 )
 
+_SUFFIX_NEGATION = (
+    r"(?!\s*(?:[:=\-]\s*)?"
+    r"(?:no\b|none\b|false\b|off\b|negative\b|absent\b|denied\b|held\b|discontinued\b))"
+)
+
 VULNERABILITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "intubated",
         re.compile(
-            r"(?i)(?<!not\s)(?<!non-)(?<!non\s)(?<!no\s)"
-            r"\b(?:intubat(?:ed|ion)|endotracheal|ett\b)"
+            r"(?i)(?<!not\s)(?<!non-)(?<!non\s)(?<!no\s)(?<!without\s)"
+            r"\b(?:intubat(?:ed|ion)|endotracheal\s+tube|endotracheal(?!\s+tube\b)|ett)\b"
+            + _SUFFIX_NEGATION
         ),
     ),
     (
         "mechanical_ventilation",
         re.compile(
-            r"(?i)(?<!not\s)(?<!no\s)(?<!off\s)"
-            r"\b(?:mechanical\s+vent(?:ilation|ilator)?|ventilator|vented)\b"
+            r"(?i)(?<!not\s)(?<!no\s)(?<!off\s)(?<!without\s)"
+            r"\b(?:mechanical\s+vent(?:ilation|ilator)?|ventilator|vented)\b" + _SUFFIX_NEGATION
         ),
     ),
     (
         "sedated",
         re.compile(
             r"(?i)(?<!not\s)(?<!no\s)(?<!without\s)"
-            r"\b(?:sedat(?:ed|ion)|propofol|midazolam|dexmedetomidine|rass\s*-?[2-5])\b"
+            r"\b(?:(?:sedat(?:ed|ion)|propofol|midazolam|dexmedetomidine)\b"
+            + _SUFFIX_NEGATION
+            + r"|rass\s*(?:[:=]\s*)?[-−–][2-5]\b)"
         ),
     ),
     (
         "comatose_unresponsive",
         re.compile(
-            r"(?i)(?<!not\s)(?<!no\s)\b(?:comatose|coma\b|unresponsive|obtunded|stuporous)\b"
+            r"(?i)(?<!not\s)(?<!no\s)(?<!without\s)"
+            r"\b(?:comatose|coma|unresponsive|obtunded|stuporous)\b" + _SUFFIX_NEGATION
         ),
     ),
-    ("low_gcs", re.compile(r"(?i)\bgcs\s*(?:score)?\s*[:=]?\s*(?:[3-8])\b")),
+    ("low_gcs", re.compile(r"(?i)\bgcs\s*(?:score)?\s*[:=]?\s*(?:[3-8]t?)\b")),
 )
 
 
@@ -219,6 +228,11 @@ def run_h7_explorations(
     )
     endpoint = "mock://h7-offline" if use_mock else str(base_url)
     profile.validate_endpoint(endpoint)
+    if tier is DatasetTier.CREDENTIALED and trace_out is not None:
+        raise ValueError(
+            f"Refused to write H7 trace on credentialed source {source!r}: "
+            "per-patient token/logprob traces must never be exported under DUA."
+        )
 
     if cases_override is not None:
         twins = list(cases_override)
