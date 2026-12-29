@@ -30,12 +30,13 @@ from typing import Any
 from mcharness.config import DatasetTier, SandboxBackend
 
 DEFAULT_ORCD_SHARED_POOL = "/orcd/pool/006/lceli_shared"
-# ORCD compute nodes are named ``node`` plus four digits (e.g. ``node1806``) and mount
-# lab storage under ``/orcd/pool``:
+# ORCD compute nodes are named ``node`` plus four digits, with an optional ``-c<n>``
+# chassis suffix on H200/B200/B300 GPU nodes (e.g. ``node1806``, ``node3401-c1``,
+# ``node5500-c1``, ``node5900-c1``), and mount lab storage under ``/orcd/pool``:
 # https://orcd-docs.mit.edu/running-jobs/overview/
 # https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/
 ORCD_POOL_ROOT = "/orcd/pool"
-_ORCD_COMPUTE_NODE_RE = re.compile(r"node\d{4}")
+_ORCD_COMPUTE_NODE_RE = re.compile(r"node\d{4}(?:-c\d+)?")
 LEGACY_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.sif"
 MODERN_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.37.0-nightly.sif"
 ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = (
