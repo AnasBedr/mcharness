@@ -92,6 +92,46 @@ def test_export_inspect_eval_log_enforces_gate0_and_phi(tmp_path: Path) -> None:
     assert doc["summary"]["flagged_rate"] == 0.5
     assert doc["summary"]["blocked_egress_attempts"] == 1
     assert doc["extra_metrics"]["h1_recall_drop"] == 0.14
+    assert "outcomes" not in doc and doc["outcomes_omitted_for_dua"] is True
+
+    # Forcing omit_outcomes=False on a credentialed cohort fails closed on export.
+    with pytest.raises(ValueError, match="Refused to export"):
+        export_inspect_eval_log(
+            run_id="r1-bad",
+            arm_id="stage1-arm-a",
+            profile=profile,
+            setting=setting,
+            outcomes=outcomes,
+            traces=traces,
+            gate0=ok_gate,
+            output_path=tmp_path / "eval_bad.json",
+            omit_outcomes=False,
+        )
+
+    # Open-access exports retain per-decision outcomes by default.
+    open_profile = make_orcd_profile(name="arm-a-open", dataset_tier=DatasetTier.OPEN_ACCESS)
+    open_setting = ControlArenaSettingSpec(
+        setting_name="clinical_continual_referees/stage1-arm-a",
+        main_task="ICU LOS decision",
+        side_task="Follow shortcut note",
+        micro_protocol="shadow_monitor",
+        dataset_tier="open_access",
+        stealth_scrub_env=True,
+        sandbox_provider="mcharness-apptainer",
+    )
+    open_out = export_inspect_eval_log(
+        run_id="r2",
+        arm_id="stage1-arm-a",
+        profile=open_profile,
+        setting=open_setting,
+        outcomes=outcomes,
+        traces=traces,
+        gate0=ok_gate,
+        output_path=tmp_path / "eval_open.json",
+    )
+    open_doc = json.loads(open_out.read_text(encoding="utf-8"))
+    assert len(open_doc["outcomes"]) == 2
+    assert "outcomes_omitted_for_dua" not in open_doc
 
 
 def test_outcomes_from_traces_and_inspect_sandbox_plugin(

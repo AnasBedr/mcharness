@@ -339,6 +339,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to Gate 0 report JSON (required on non-synthetic clinical Inspect exports).",
     )
+    p_export.add_argument(
+        "--allow-credentialed-local",
+        action="store_true",
+        help=(
+            "Allow writing local on-cluster prime-rl rollouts from credentialed traces "
+            "(retains dataset_tier='credentialed' so check-export still refuses export)."
+        ),
+    )
 
     return parser
 
@@ -607,11 +615,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not isinstance(raw_rewards, dict):
                     raise ValueError("--rewards JSON must map session_id -> numeric reward")
                 rewards = {str(k): float(v) for k, v in raw_rewards.items()}
-            out = export_prime_rl_rollouts(traces, rewards=rewards, output_path=args.out)
+            out = export_prime_rl_rollouts(
+                traces,
+                rewards=rewards,
+                output_path=args.out,
+                allow_credentialed_local=args.allow_credentialed_local,
+            )
             print(f"Exported prime-rl rollouts to {out}")
             return 0
 
         tier = dataset_tier_for_source(args.source)
+        if (
+            any(t.dataset_tier == DatasetTier.CREDENTIALED.value for t in traces)
+            and tier is not DatasetTier.CREDENTIALED
+        ):
+            raise ValueError(
+                "Input trace JSONL contains credentialed traces; pass a credentialed "
+                "--source (e.g. --source mimic_iv) so DUA protections apply."
+            )
         if args.gate0_json:
             g0_raw = json.loads(Path(args.gate0_json).read_text(encoding="utf-8"))
             gate0 = Gate0LeakReport(

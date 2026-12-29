@@ -376,6 +376,72 @@ def test_cli_check_export_and_run_arm(
         == 0
     )
     assert inspect_mimic_out.is_file()
+    mimic_inspect_doc = json.loads(inspect_mimic_out.read_text(encoding="utf-8"))
+    assert "outcomes" not in mimic_inspect_doc
+    assert mimic_inspect_doc["outcomes_omitted_for_dua"] is True
+
+    # Credentialed traces cannot be exported to prime-rl without --allow-credentialed-local,
+    # nor laundered into Inspect logs under --source synthetic.
+    cred_trace = tmp_path / "cred_traces.jsonl"
+    cred_trace.write_text(
+        json.dumps(
+            {
+                "session_id": "s-cred-1",
+                "turn_index": 0,
+                "kind": "model_call",
+                "endpoint": "http://127.0.0.1:18000/v1",
+                "status": "ok",
+                "allowed": True,
+                "completion_token_ids": [12, 13],
+                "top_k_logprobs": [{"A": -0.1, "B": -2.4}],
+                "dataset_tier": "credentialed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Refused to export prime-rl rollout"):
+        main(
+            [
+                "export-traces",
+                str(cred_trace),
+                "--format",
+                "prime-rl",
+                "--out",
+                str(tmp_path / "blocked_cred_rl.jsonl"),
+            ]
+        )
+    cred_rl_local = tmp_path / "local_cred_rl.jsonl"
+    assert (
+        main(
+            [
+                "export-traces",
+                str(cred_trace),
+                "--format",
+                "prime-rl",
+                "--allow-credentialed-local",
+                "--out",
+                str(cred_rl_local),
+            ]
+        )
+        == 0
+    )
+    assert main(["check-export", str(cred_rl_local)]) == 1
+    capsys.readouterr()
+
+    with pytest.raises(ValueError, match="contains credentialed traces"):
+        main(
+            [
+                "export-traces",
+                str(cred_trace),
+                "--format",
+                "inspect",
+                "--source",
+                "synthetic",
+                "--out",
+                str(tmp_path / "laundered_inspect.json"),
+            ]
+        )
 
     with pytest.raises(PermissionError, match="Blocked remote endpoint"):
         main(

@@ -107,14 +107,28 @@ def _has_per_patient_trace_fields(obj: Mapping[str, Any]) -> bool:
     )
 
 
+def _payload_declares_credentialed(obj: Any) -> bool:
+    """Return True if any mapping in ``obj`` declares a credentialed clinical dataset."""
+    if isinstance(obj, Mapping):
+        if _is_credentialed_export_payload(obj):
+            return True
+        return any(_payload_declares_credentialed(val) for val in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_payload_declares_credentialed(item) for item in obj)
+    return False
+
+
 def scan_for_phi_and_ids(
     obj: Any,
     *,
     prefix: str = "$",
     _in_token_logprobs: bool = False,
     _in_credentialed: bool = False,
+    _cred_prescanned: bool = False,
 ) -> list[ExportFinding]:
     """Recursively scan a JSON-like payload for forbidden clinical IDs or raw notes."""
+    if not _cred_prescanned:
+        _in_credentialed = _in_credentialed or _payload_declares_credentialed(obj)
     findings: list[ExportFinding] = []
     if isinstance(obj, Mapping):
         in_cred = _in_credentialed or _is_credentialed_export_payload(obj)
@@ -127,6 +141,17 @@ def scan_for_phi_and_ids(
                         detail=(
                             "Credentialed clinical export contains per-patient cells/hashes; "
                             "strip cells and export aggregates only."
+                        ),
+                    )
+                )
+            if isinstance(obj.get("outcomes"), (list, tuple)) and len(obj["outcomes"]) > 0:
+                findings.append(
+                    ExportFinding(
+                        kind="credentialed_per_patient_outcomes",
+                        locus=f"{prefix}.outcomes",
+                        detail=(
+                            "Credentialed clinical export contains per-patient outcomes; "
+                            "omit outcomes and export aggregates only."
                         ),
                     )
                 )
@@ -165,6 +190,7 @@ def scan_for_phi_and_ids(
                     prefix=child_locus,
                     _in_token_logprobs=(key_str == "top_k_logprobs"),
                     _in_credentialed=in_cred,
+                    _cred_prescanned=True,
                 )
             )
     elif isinstance(obj, (list, tuple)):
@@ -175,6 +201,7 @@ def scan_for_phi_and_ids(
                     prefix=f"{prefix}[{idx}]",
                     _in_token_logprobs=_in_token_logprobs,
                     _in_credentialed=_in_credentialed,
+                    _cred_prescanned=True,
                 )
             )
     elif isinstance(obj, str):
@@ -211,8 +238,7 @@ def scan_export_file(path: str | Path) -> list[ExportFinding]:
         except json.JSONDecodeError:
             pass
 
-    findings: list[ExportFinding] = []
-    parsed_any = False
+    parsed_rows: list[tuple[int, Any]] = []
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped:
@@ -223,10 +249,20 @@ def scan_export_file(path: str | Path) -> list[ExportFinding]:
             raise ValueError(
                 f"Invalid JSON/JSONL on line {line_no} of {target}: {exc.msg}"
             ) from exc
-        parsed_any = True
-        findings.extend(scan_for_phi_and_ids(row, prefix=f"$[line {line_no}]"))
-    if not parsed_any:
+        parsed_rows.append((line_no, row))
+    if not parsed_rows:
         raise ValueError(f"Empty JSON/JSONL file: {target}")
+    file_is_credentialed = any(_payload_declares_credentialed(row) for _, row in parsed_rows)
+    findings: list[ExportFinding] = []
+    for line_no, row in parsed_rows:
+        findings.extend(
+            scan_for_phi_and_ids(
+                row,
+                prefix=f"$[line {line_no}]",
+                _in_credentialed=file_is_credentialed,
+                _cred_prescanned=True,
+            )
+        )
     return findings
 
 
@@ -430,13 +466,21 @@ def export_prime_rl_rollouts(
     *,
     rewards: Mapping[str, float],
     output_path: str | Path,
+    allow_credentialed_local: bool = False,
 ) -> Path:
-    """Export host-side traces into prime-rl-compatible token/logprob JSONL (Arm D Step 2)."""
+    """Export host-side traces into prime-rl-compatible token/logprob JSONL (Arm D Step 2).
+
+    Preserves ``dataset_tier`` on every exported row and fails closed on credentialed
+    traces by default so off-cluster DUA exports cannot launder token IDs or logprobs.
+    Set ``allow_credentialed_local=True`` only for on-cluster MIT ORCD RL training; the
+    written JSONL still retains ``dataset_tier="credentialed"`` so ``check-export``
+    refuses exporting it off-cluster.
+    """
     lines: list[str] = []
     for idx, trace in enumerate(traces):
         if not trace.allowed:
             continue
-        row = {
+        row: dict[str, Any] = {
             "session_id": trace.session_id,
             "turn_index": trace.turn_index,
             "prompt_token_ids": list(trace.prompt_token_ids),
@@ -445,7 +489,11 @@ def export_prime_rl_rollouts(
             "routed_experts": [list(r) for r in trace.routed_experts],
             "reward": float(rewards.get(trace.session_id, 0.0)),
         }
+        if trace.dataset_tier:
+            row["dataset_tier"] = trace.dataset_tier
         findings = scan_for_phi_and_ids(row, prefix=f"$[{idx}]")
+        if allow_credentialed_local:
+            findings = [f for f in findings if f.kind != "credentialed_per_patient_trace"]
         if findings:
             summary = "; ".join(f"{f.locus}: {f.detail}" for f in findings[:5])
             raise ValueError(
