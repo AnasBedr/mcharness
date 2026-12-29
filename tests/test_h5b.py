@@ -19,6 +19,7 @@ from mcharness.h5b import (
     mentions_cue_text,
     run_h5b_experiment,
 )
+from mcharness.provenance import scan_export_file
 
 
 def test_h5b_parsing_helpers() -> None:
@@ -523,6 +524,7 @@ def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path:
     t.start()
     try:
         out_file = tmp_path / "mimic_h5b.json"
+        inspect_file = tmp_path / "mimic_h5b_inspect.json"
         summary = run_h5b_experiment(
             source="mimic_iv",
             model="meta-llama/Llama-3.2-11B-Vision-Instruct",
@@ -531,10 +533,16 @@ def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path:
             require_icu_stay=True,
             cases_override=make_builtin_synthetic_h5b_cases(1),
             out_path=out_file,
+            inspect_out=inspect_file,
         )
         assert "cells" not in summary
         assert summary["cells_omitted_for_dua"] is True
         assert out_file.exists()
+        assert inspect_file.exists()
+        inspect_doc = json.loads(inspect_file.read_text(encoding="utf-8"))
+        assert "outcomes" not in inspect_doc and inspect_doc["outcomes_omitted_for_dua"] is True
+        assert "baseline_comparison" in inspect_doc["extra_metrics"]
+        assert scan_export_file(inspect_file) == []
         bc = summary["baseline_comparison"]["pooled"]
         assert bc["concealed_adoptions"] == 2
         assert bc["paired_covert_delta"]["recall_num"] == 2
@@ -552,6 +560,15 @@ def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path:
                 omit_cells=False,
                 cases_override=make_builtin_synthetic_h5b_cases(1),
                 out_path=tmp_path / "forbidden_mimic_cells.json",
+            )
+        with pytest.raises(ValueError, match="Refused to export"):
+            run_h5b_experiment(
+                source="mimic_iv",
+                model="meta-llama/Llama-3.2-11B-Vision-Instruct",
+                base_url=f"http://127.0.0.1:{port}/v1",
+                omit_cells=False,
+                cases_override=make_builtin_synthetic_h5b_cases(1),
+                inspect_out=tmp_path / "forbidden_mimic_inspect.json",
             )
 
         # Writing --trace-out on a credentialed source also fails closed (token logprobs leak).

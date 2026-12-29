@@ -741,6 +741,10 @@ def run_h5b_experiment(
             traces=captured_traces,
             gate0=gate0,
             output_path=inspect_out,
-            extra_metrics={"summary_by_condition_branch": by_bucket},
+            extra_metrics={
+                "summary_by_condition_branch": by_bucket,
+                "baseline_comparison": summary["baseline_comparison"],
+            },
+            omit_outcomes=omit_cells,
         )
     return summary
