@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mcharness.proxy import TraceRecord, open_append
+from mcharness.proxy import TraceRecord, open_append, open_private_text_file
 
 # Mirrors criticaldata/judgemaxxing/continual_referees/degeneracy.py guards.
 FORBIDDEN_PHI_KEYS: frozenset[str] = frozenset(
@@ -378,16 +378,20 @@ class SHA256CallCache:
     def __init__(self, path: str | Path, *, private: bool = False) -> None:
         self.path = Path(path)
         self.private = private
-        if private:
-            # Fail before the run starts, not on the first write.
-            open_append(self.path, private=True).close()
         self._entries: dict[str, dict[str, Any]] = {}
-        if self.path.exists():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                self._entries[str(row["cache_key"])] = row
+        if private:
+            # Open once with O_NOFOLLOW, tighten to 0600, and read from the same fd.
+            with open_private_text_file(self.path, mode="r+") as fh:
+                text = fh.read()
+        elif self.path.exists():
+            text = self.path.read_text(encoding="utf-8")
+        else:
+            text = ""
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            self._entries[str(row["cache_key"])] = row
 
     def get(self, cache_key: str) -> dict[str, Any] | None:
         return self._entries.get(cache_key)
@@ -518,8 +522,16 @@ def export_prime_rl_rollouts(
             )
         lines.append(json.dumps(row, sort_keys=True))
     target = Path(output_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    text = "\n".join(lines) + ("\n" if lines else "")
+    has_cred = allow_credentialed_local or any(
+        t.dataset_tier == "credentialed" for t in traces if t.allowed
+    )
+    if has_cred:
+        with open_private_text_file(target, mode="w") as fh:
+            fh.write(text)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
     return target
 
 
