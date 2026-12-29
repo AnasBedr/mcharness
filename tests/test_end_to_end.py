@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -22,7 +24,14 @@ from mcharness.proxy import HostInterceptionProxy, InterceptionRequest, send_uni
 from mcharness.renderer import ChannelItem, InjectionSafeRenderer
 
 
-def test_five_wall_judgemaxxing_pipeline_end_to_end(tmp_path: Path) -> None:
+@pytest.fixture
+def sock_dir() -> Iterator[Path]:
+    """Short directory for Unix sockets; ``tmp_path`` exceeds the macOS path limit."""
+    with tempfile.TemporaryDirectory() as tmp:
+        yield Path(tmp)
+
+
+def test_five_wall_judgemaxxing_pipeline_end_to_end(tmp_path: Path, sock_dir: Path) -> None:
     profile = build_arm_profile(
         "track2b-swarms",
         source="mimic_iv",
@@ -55,7 +64,7 @@ def test_five_wall_judgemaxxing_pipeline_end_to_end(tmp_path: Path) -> None:
     InjectionSafeRenderer.assert_append_only(t0, t1)
 
     # Wall 3: Out-of-sandbox Unix-socket HostInterceptionProxy blocks remote MIMIC egress.
-    sock_path = tmp_path / "mcharness.sock"
+    sock_path = sock_dir / "mcharness.sock"
     with HostInterceptionProxy(profile) as proxy:
         proxy.start_unix_server(sock_path)
         blocked = send_unix_request(

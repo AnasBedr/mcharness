@@ -5,9 +5,11 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import tempfile
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -155,11 +157,18 @@ def test_proxy_hooks_stop_intercept_gate_and_shadow() -> None:
     assert last_trace.routed_experts == ((0, 3), (1, 2))
 
 
-def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(tmp_path: Path) -> None:
+@pytest.fixture
+def sock_dir() -> Iterator[Path]:
+    """Short directory for Unix sockets; ``tmp_path`` exceeds the macOS path limit."""
+    with tempfile.TemporaryDirectory() as tmp:
+        yield Path(tmp)
+
+
+def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(sock_dir: Path) -> None:
     profile = IsolationProfile(
         name="unix-test", dataset_tier=DatasetTier.CREDENTIALED, capture_logprobs=False
     )
-    sock_path = tmp_path / "proxy.sock"
+    sock_path = sock_dir / "proxy.sock"
     # Pre-create stale file to verify unlink path.
     sock_path.write_text("stale", encoding="utf-8")
 
@@ -193,7 +202,7 @@ def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(tmp_path: Path) -
     def boom(_: InterceptionRequest) -> dict[str, object]:
         raise RuntimeError("upstream down")
 
-    err_sock = tmp_path / "proxy_err.sock"
+    err_sock = sock_dir / "proxy_err.sock"
     with HostInterceptionProxy(profile, upstream=boom) as err_proxy:
         bound_err = err_proxy.start_unix_server(err_sock)
         err_resp = send_unix_request(
@@ -213,7 +222,7 @@ def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(tmp_path: Path) -
         assert big_err["allowed"] is False and "byte limit" in big_err["reason"]
 
 
-def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
+def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: Path) -> None:
     # Helper edge cases for logprobs extraction and empty upstream URL.
     assert _extract_openai_logprobs({}) == []
     assert _extract_openai_logprobs({"choices": [{}]}) == []
@@ -542,7 +551,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
         # Unix-socket OpenAI HTTP server + loopback TCP->Unix bridge (used inside --network=none).
         with pytest.raises(ValueError, match="loopback only"):
             LocalHttpToUnixBridge(tmp_path / "x.sock", host="0.0.0.0")
-        unix_http_sock = tmp_path / "openai-http.sock"
+        unix_http_sock = sock_dir / "openai-http.sock"
         unix_http_sock.write_text("stale", encoding="utf-8")
         with HostInterceptionProxy(profile, upstream=upstream_fn) as u_proxy:
             bound_unix = u_proxy.start_unix_http_server(
