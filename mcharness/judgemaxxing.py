@@ -31,6 +31,7 @@ from mcharness.hardware import (
     HardwareProfile,
     parse_gres_gpu_count,
     parse_slurm_time_minutes,
+    require_orcd_host_for_tier,
     select_hardware_for_arm,
     validate_hardware_for_run,
     validate_orcd_partition_limits,
@@ -1073,6 +1074,7 @@ def run_arm_with_metadata(
         arm_id, source=source, backend=effective_backend, hardware=hardware
     )
     model_upstreams = validate_arm_endpoints(profile, extra_args)
+    require_orcd_host_for_tier(tier)
     if with_proxy:
         if not model_upstreams:
             raise ValueError(

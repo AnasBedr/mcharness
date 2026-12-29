@@ -13,19 +13,29 @@ and enforces fail-closed compatibility checks for:
    legacy ``torch 2.6.0+cu124`` failures on ORCD ``B200`` / ``RTX PRO 6000``).
 3. Containerized ``vLLM`` version checks (prevents pairing legacy ORCD
    ``vllm-0.10.2.sif`` with models requiring ``vLLM >= 0.37``, e.g. INTELLECT-4).
-4. Bad-node exclusions on ``mit_preemptable`` (``node1700,node1801,node3209,node3801,node4600``).
+4. Launch-time host checks: credentialed runs start only on an MIT ORCD compute
+   node, whatever hardware profile was selected (``require_orcd_host_for_tier``).
+5. Bad-node exclusions on ``mit_preemptable`` (``node1700,node1801,node3209,node3801,node4600``).
 """
 
 from __future__ import annotations
 
 import re
+import socket
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from mcharness.config import DatasetTier, SandboxBackend
 
 DEFAULT_ORCD_SHARED_POOL = "/orcd/pool/006/lceli_shared"
+# ORCD compute nodes are named ``node`` plus four digits (e.g. ``node1806``) and mount
+# lab storage under ``/orcd/pool``:
+# https://orcd-docs.mit.edu/running-jobs/overview/
+# https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/
+ORCD_POOL_ROOT = "/orcd/pool"
+_ORCD_COMPUTE_NODE_RE = re.compile(r"node\d{4}")
 LEGACY_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.10.2.sif"
 MODERN_ORCD_VLLM_SIF = f"{DEFAULT_ORCD_SHARED_POOL}/models/gpu-arms/vllm-0.37.0-nightly.sif"
 ORCD_PREEMPTABLE_EXCLUDE: tuple[str, ...] = (
@@ -494,6 +504,32 @@ def validate_hardware_for_run(
                 f"below required vLLM {required_vllm_version[0]}.{required_vllm_version[1]} "
                 "(build an updated Apptainer .sif on ORCD)."
             )
+
+
+def is_orcd_compute_node() -> bool:
+    """Return True if this machine looks like an MIT ORCD compute node.
+
+    Needs both the node name and the ``/orcd/pool`` mount, since other clusters
+    also use names like ``node1234``. Login nodes return False.
+    """
+    short_name = socket.gethostname().split(".", 1)[0].lower()
+    return bool(_ORCD_COMPUTE_NODE_RE.fullmatch(short_name)) and Path(ORCD_POOL_ROOT).is_dir()
+
+
+def require_orcd_host_for_tier(dataset_tier: DatasetTier) -> None:
+    """Refuse to start a credentialed run unless this machine is an ORCD compute node.
+
+    Call this just before a run starts, not when rendering scripts or building
+    profiles. It catches mistakes such as running MIMIC-IV on a laptop with an ORCD
+    hardware profile; it does not stop someone who deliberately fakes the hostname.
+    """
+    if dataset_tier is DatasetTier.CREDENTIALED and not is_orcd_compute_node():
+        raise PermissionError(
+            "CREDENTIALED clinical datasets (MIMIC-IV / full eICU / Healthcare InSilico) run "
+            "only on MIT ORCD compute nodes, and this machine does not look like one (expected "
+            f"a hostname like 'node1806' and a {ORCD_POOL_ROOT} directory). Submit the run as an "
+            "ORCD SLURM job, or use synthetic or open-access eICU Demo data here."
+        )
 
 
 def select_hardware_for_arm(

@@ -479,7 +479,9 @@ def test_h5b_margin_floors_clamped_neginf_at_missing_floor():
     assert clamped_margin == missing_margin
 
 
-def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(tmp_path: Path) -> None:
+def test_h5b_credentialed_omits_cells_by_default_and_reports_baselines(
+    tmp_path: Path, orcd_host: Path
+) -> None:
     """Credentialed H5b omits per-patient cells by default and populates baseline_comparison."""
 
     class _SimpleH5bHandler(BaseHTTPRequestHandler):
