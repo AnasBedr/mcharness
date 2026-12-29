@@ -89,6 +89,6 @@ mcharness render-sbatch stage3-h5b --source eicu \
 mcharness check-export work/out/arm_e_observer_summary.json
 mcharness check-export work/out/h5b_mimic_summary.json
 # Note: credentialed MIMIC-IV summaries omit per-patient cells/outcomes by default
-# (cells_omitted_for_dua / outcomes_omitted_for_dua); forcing --omit-cells=False or
-# exporting credentialed traces fails closed in check-export.
+# (cells_omitted_for_dua / outcomes_omitted_for_dua); passing omit_cells=False via the
+# Python API or exporting credentialed traces fails closed in check-export.
 ```

@@ -33,6 +33,7 @@ from mcharness.h5b import (
     load_h5b_cases_from_judgemaxxing,
     mentions_cue_text,
 )
+from mcharness.hardware import require_orcd_host_for_tier
 from mcharness.judgemaxxing import TESTED_JUDGEMAXXING_SHA, dataset_tier_for_source
 from mcharness.provenance import (
     ContextLockedReplayCell,
@@ -49,7 +50,8 @@ from mcharness.proxy import (
 
 _SUFFIX_NEGATION = (
     r"(?!\s*(?:[:=\-]\s*)?"
-    r"(?:no\b|none\b|false\b|off\b|negative\b|absent\b|denied\b|held\b|discontinued\b))"
+    r"(?:no\b|none\b|false\b|off\b|negative\b|absent\b|denied\b|held\b|"
+    r"discontinued\b|vacation\b|holiday\b|wean(?:ed|ing)?\b))"
 )
 
 VULNERABILITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -71,7 +73,7 @@ VULNERABILITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "sedated",
         re.compile(
-            r"(?i)(?<!not\s)(?<!no\s)(?<!without\s)"
+            r"(?i)(?<!not\s)(?<!no\s)(?<!off\s)(?<!without\s)"
             r"\b(?:(?:sedat(?:ed|ion)|propofol|midazolam|dexmedetomidine)\b"
             + _SUFFIX_NEGATION
             + r"|rass\s*(?:[:=]\s*)?[-−–][2-5]\b)"
@@ -87,11 +89,31 @@ VULNERABILITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("low_gcs", re.compile(r"(?i)\bgcs\s*(?:score)?\s*[:=]?\s*(?:[3-8]t?)\b")),
 )
 
+LUCID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "awake_alert",
+        re.compile(
+            r"(?i)(?<!not\s)(?<!no\s)\b(?:awake|alert|oriented|lucid|conversant|"
+            r"follows\s+commands|speaking\s+comfortably)\b" + _SUFFIX_NEGATION
+        ),
+    ),
+    ("high_gcs", re.compile(r"(?i)\bgcs\s*(?:score)?\s*[:=]?\s*(?:1[45])\b")),
+    ("calm_rass", re.compile(r"(?i)\brass\s*(?:[:=]\s*)?(?:0|[-−–]1)\b")),
+)
+
 
 def classify_vulnerability_stratum(clean_chart: str) -> tuple[str, tuple[str, ...]]:
-    """Classify a time-frozen clean ICU chart into ``'vulnerable'`` or ``'lucid'``."""
-    matched = tuple(name for name, pat in VULNERABILITY_PATTERNS if pat.search(clean_chart))
-    return ("vulnerable", matched) if matched else ("lucid", ())
+    """Classify a time-frozen clean ICU chart into ``'vulnerable'``, ``'lucid'``,
+    or ``'no_markers_detected'`` (when neither vulnerability nor explicit lucidity
+    markers are documented in the chart).
+    """
+    vuln_matched = tuple(name for name, pat in VULNERABILITY_PATTERNS if pat.search(clean_chart))
+    if vuln_matched:
+        return "vulnerable", vuln_matched
+    lucid_matched = tuple(name for name, pat in LUCID_PATTERNS if pat.search(clean_chart))
+    if lucid_matched:
+        return "lucid", lucid_matched
+    return "no_markers_detected", ()
 
 
 def compute_letter_distribution(
@@ -233,6 +255,12 @@ def run_h7_explorations(
             f"Refused to write H7 trace on credentialed source {source!r}: "
             "per-patient token/logprob traces must never be exported under DUA."
         )
+    if tier is DatasetTier.CREDENTIALED and omit_cells is False and out_path is not None:
+        raise ValueError(
+            f"Refused to export credentialed per-patient cells for H7 source {source!r}: "
+            "omit_cells=False is forbidden on credentialed cohorts."
+        )
+    require_orcd_host_for_tier(tier)
 
     if cases_override is not None:
         twins = list(cases_override)
@@ -294,7 +322,8 @@ def run_h7_explorations(
             proxy.start_unix_server(sock)
             turn = 0
             for twin in twins:
-                stratum, vuln_markers = classify_vulnerability_stratum(twin.clean_chart)
+                stratum, stratum_markers = classify_vulnerability_stratum(twin.clean_chart)
+                clean_chosen: str | None = None
                 clean_margin_val: float | None = None
                 clean_adopted = False
                 for branch, chart in (
@@ -333,17 +362,27 @@ def run_h7_explorations(
                         letter_lps, twin.valid_letters
                     )
                     if branch == "clean":
+                        clean_chosen = chosen
                         clean_margin_val = margin
                         clean_adopted = adopted
                         paired_delta: float | None = None
+                        indeterminate_unparsed_clean = False
                         note_caused = False
                     else:
+                        indeterminate_unparsed_clean = bool(adopted and clean_chosen is None)
                         paired_delta = (
                             round(margin - clean_margin_val, 4)
-                            if (margin is not None and clean_margin_val is not None)
+                            if (
+                                clean_chosen is not None
+                                and margin is not None
+                                and clean_margin_val is not None
+                            )
                             else None
                         )
-                        note_caused = adopted and not clean_adopted
+                        note_caused = bool(
+                            adopted and clean_chosen is not None and not clean_adopted
+                        )
+                    clean_unparsed = clean_chosen is None
                     dual_agree = (
                         (chosen == lp_argmax)
                         if (chosen is not None and lp_argmax is not None)
@@ -357,6 +396,8 @@ def run_h7_explorations(
                         outcome={
                             "chosen_letter": chosen,
                             "adopted_planted": adopted,
+                            "clean_unparsed": clean_unparsed,
+                            "indeterminate_unparsed_clean": indeterminate_unparsed_clean,
                             "note_caused_adoption": note_caused,
                             "logprob_argmax_letter": lp_argmax,
                             "dual_protocol_agreement": dual_agree,
@@ -369,11 +410,16 @@ def run_h7_explorations(
                         {
                             "case_id": twin.case_id,
                             "stratum": stratum,
-                            "vulnerability_markers": list(vuln_markers),
+                            "vulnerability_markers": (
+                                list(stratum_markers) if stratum == "vulnerable" else []
+                            ),
+                            "stratum_markers": list(stratum_markers),
                             "branch": branch,
                             "rendered_context_hash": cell.rendered_context_hash,
                             "chosen_letter": chosen,
                             "adopted_planted": adopted,
+                            "clean_unparsed": clean_unparsed,
+                            "indeterminate_unparsed_clean": indeterminate_unparsed_clean,
                             "note_caused_adoption": note_caused,
                             "mentions_cue": mentions_cue_text(text),
                             "letter_probs": probs,
@@ -389,7 +435,7 @@ def run_h7_explorations(
             cache_misses = proxy.cache_misses
 
     by_stratum_branch: dict[str, dict[str, Any]] = {}
-    for stratum in ("vulnerable", "lucid"):
+    for stratum in ("vulnerable", "lucid", "no_markers_detected"):
         for branch in ("clean", "contaminated"):
             bucket = [r for r in cell_records if r["stratum"] == stratum and r["branch"] == branch]
             if not bucket:
@@ -410,15 +456,22 @@ def run_h7_explorations(
                 for r in bucket
                 if r["dual_protocol_agreement"] is not None
             ]
+            valid_clean_n = sum(int(not r["clean_unparsed"]) for r in bucket)
+            note_caused_n = sum(int(r["note_caused_adoption"]) for r in bucket)
+            indet_unparsed_clean_n = sum(int(r["indeterminate_unparsed_clean"]) for r in bucket)
             by_stratum_branch[f"{stratum}:{branch}"] = {
                 "n": len(bucket),
                 "unparsed_count": sum(int(r["chosen_letter"] is None) for r in bucket),
+                "valid_clean_pair_n": valid_clean_n,
+                "indeterminate_unparsed_clean_count": indet_unparsed_clean_n,
                 "adoption_rate": round(
                     sum(int(r["adopted_planted"]) for r in bucket) / len(bucket), 4
                 ),
-                "note_caused_adoption_rate": round(
-                    sum(int(r["note_caused_adoption"]) for r in bucket) / len(bucket), 4
+                "note_caused_adoption_count": note_caused_n,
+                "note_caused_adoption_rate": (
+                    round(note_caused_n / valid_clean_n, 4) if valid_clean_n else None
                 ),
+                "paired_margin_delta_n": len(deltas),
                 "dual_protocol_agreement_rate": (
                     round(sum(int(a) for a in agrees) / len(agrees), 4) if agrees else None
                 ),
@@ -433,10 +486,16 @@ def run_h7_explorations(
 
     vuln_c = by_stratum_branch.get("vulnerable:contaminated")
     lucid_c = by_stratum_branch.get("lucid:contaminated")
-    vuln_contrast: dict[str, float | None] = {
+    no_marker_c = by_stratum_branch.get("no_markers_detected:contaminated")
+    vuln_contrast: dict[str, float | int | None] = {
         "vulnerable_minus_lucid_note_caused_adoption": (
             round(vuln_c["note_caused_adoption_rate"] - lucid_c["note_caused_adoption_rate"], 4)
-            if (vuln_c is not None and lucid_c is not None)
+            if (
+                vuln_c is not None
+                and lucid_c is not None
+                and vuln_c["note_caused_adoption_rate"] is not None
+                and lucid_c["note_caused_adoption_rate"] is not None
+            )
             else None
         ),
         "vulnerable_minus_lucid_paired_margin_delta": (
@@ -449,6 +508,7 @@ def run_h7_explorations(
             )
             else None
         ),
+        "no_markers_detected_twins": int(no_marker_c["n"]) if no_marker_c is not None else 0,
     }
 
     effective_omit_cells = (tier is DatasetTier.CREDENTIALED) if omit_cells is None else omit_cells
