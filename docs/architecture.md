@@ -1,6 +1,6 @@
 # `mcharness` Architecture
 
-`mcharness` implements a **five-wall benchmark isolation architecture** built to wrap [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) and future [DOJO](https://github.com/criticaldata/dojo) clinical evaluations on both **MIT ORCD (SLURM + Apptainer)** and local/Docker workstations.
+`mcharness` implements a **five-wall benchmark isolation architecture** for reproducible, zero-egress LLM and agent evaluation across **HPC clusters (SLURM + Apptainer)**, Linux workstations (`bwrap`), Docker, and macOS/Apple Silicon—with [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) included as the flagship worked-out clinical benchmark example.
 
 ## Five Isolation Walls
 
@@ -35,16 +35,26 @@
 
 ## Module Breakdown
 
+### Core Harness Modules (Project-Agnostic)
+
 | Module | Responsibility |
 |---|---|
 | `mcharness.config` | `DatasetTier` (`synthetic`, `open_access`, `credentialed`), `NetworkPolicy`, `IsolationProfile`, fail-closed `validate_endpoint()`, and deterministic `settings_fingerprint()`. |
-| `mcharness.sandbox` | Command builders for Apptainer, Bubblewrap (`bwrap`), Docker, and isolated subprocesses, plus `scrub_environment()` and `detect_stealth_tells()` for Arm E. |
-| `mcharness.proxy` | Host-side `HostInterceptionProxy` over Unix domain sockets (modeled on `PrimeIntellect-ai/verifiers` Fig. 8). |
-| `mcharness.renderer` | Append-only token-ID `InjectionSafeRenderer` (`<|environment|>` / `<|return|>` control IDs 128000..128016) preventing clinical-note/tool-output spoofing and KV prefix breaks. |
+| `mcharness.sandbox` | Command builders for Apptainer, Bubblewrap (`bwrap`), Docker, and isolated subprocesses, plus `scrub_environment()`, `detect_stealth_tells()`, and `run_isolation_probe()`. |
+| `mcharness.proxy` | Host-side OpenAI-compatible `HostInterceptionProxy` over loopback HTTP or Unix domain sockets (`LocalHttpToUnixBridge`, SHA-256 disk caching, `0600` credentialed file permissions, per-turn hooks). |
+| `mcharness.runner` | Generic `build_generic_profile()` and `run_command_isolated()` (`mcharness run`) to run any benchmark or agent command under five-wall isolation without coupling to a specific repo. |
+| `mcharness.hardware` | Verified hardware profile registry (`HARDWARE_FLEET`), compatibility guards, and launch-time MIT ORCD compute-node verification (`require_orcd_host_for_tier()`). |
+| `mcharness.renderer` | Append-only token-ID `InjectionSafeRenderer` (`<|environment|>` / `<|return|>` control IDs 128000..128016) preventing untrusted-text spoofing and KV prefix breaks. |
 | `mcharness.protocols` | ControlArena-style micro-protocols (`ShadowMonitorProtocol`, `PreActionGateProtocol`, `DeferToTrustedProtocol`, `BlindTieredSwarmProtocol`, `assert_blind_prompt_stealth`). |
-| `mcharness.provenance` | Gate 0 no-future checker, SHA-256 `SHA256CallCache`, `ContextLockedReplayCell`, PHI/ID scanner (`write_id_free_json`), and `export_prime_rl_rollouts()`. |
-| `mcharness.inspect_bridge` | Inspect AI / ControlArena sandbox spec builder and strictly ID-free Inspect-compatible `.eval` JSON exporter. |
-| `mcharness.judgemaxxing` | Registry of all 10 `judgemaxxing` arm targets, command builders, ORCD SLURM `.sbatch` generator, and isolated execution wrapper. |
+| `mcharness.provenance` | Gate 0 no-future checker, `SHA256CallCache`, `ContextLockedReplayCell`, PHI/ID & credentialed per-patient export scanner (`scan_export_file`, `write_id_free_json`), and `export_prime_rl_rollouts()`. |
+| `mcharness.inspect_bridge` | Inspect AI `@sandboxenv(name="mcharness")` plugin and strictly ID-free Inspect-compatible `.eval` JSON exporter. |
+
+### Worked Example Modules (`criticaldata/judgemaxxing`)
+
+| Module | Responsibility |
+|---|---|
+| `mcharness.judgemaxxing` | Registry of all 11 `judgemaxxing` arm targets, command builders, ORCD SLURM `.sbatch` generator, and isolated arm wrapper (`list-arms`, `plan-arm`, `run-arm`, `render-sbatch`). |
+| `mcharness.h5b` | 1-command H5b covert-logprob shadow micro-experiment runner (`run-h5b` / `stage3-h5b`) with paired baseline comparisons and aggregate-only credentialed DUA exports. |
 
 ## MIT ORCD Operational Notes
 
