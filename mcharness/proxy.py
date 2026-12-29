@@ -12,6 +12,7 @@ mounted Unix domain socket (or local loopback endpoint). Outside the sandbox,
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -92,27 +93,68 @@ UpstreamHandler = Callable[[InterceptionRequest], dict[str, Any]]
 _MIN_FINITE_LOGPROB = -100.0
 
 
+def open_private_text_file(path: Path, *, mode: str = "a") -> TextIO:
+    """Atomically open a regular file with owner-only ``0600`` permissions.
+
+    Refuses symlinks (``O_NOFOLLOW``) and non-regular files. If an existing
+    regular file has group/other bits set, restricts it to ``0600`` via
+    ``fchmod`` or raises ``PermissionError``.
+    """
+    if mode == "a":
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+    elif mode == "w":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    elif mode == "r+":
+        flags = os.O_RDWR | os.O_CREAT
+    else:  # pragma: no cover
+        raise ValueError(f"Unsupported private file mode: {mode!r}")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise PermissionError(f"Refusing symlink target for CREDENTIALED file: {path}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags | nofollow | nonblock, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PermissionError(
+                f"Refusing symlink target for CREDENTIALED file: {path}"
+            ) from exc
+        if exc.errno == errno.ENXIO:
+            raise PermissionError(
+                f"Refusing non-regular target for CREDENTIALED file: {path}"
+            ) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError(f"Refusing non-regular target for CREDENTIALED file: {path}")
+        if st.st_mode & 0o077:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError as exc:
+                raise PermissionError(
+                    f"{path} can be accessed by other users and its permissions could not be "
+                    "restricted. Use a file you own for CREDENTIALED runs."
+                ) from exc
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, mode, encoding="utf-8")
+
+
 def open_append(path: Path, *, private: bool) -> TextIO:
     """Open a text file for appending, creating parent directories.
 
     With ``private``, only the owner can read or write the file, whatever the umask.
-    An existing file that others can access is restricted, or refused if it can't be.
+    Symlinks are refused, and an existing file that others can access is restricted
+    or refused if it cannot be restricted.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     if not private:
+        path.parent.mkdir(parents=True, exist_ok=True)
         return path.open("a", encoding="utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        mode = os.fstat(fd).st_mode
-        if stat.S_ISREG(mode) and mode & 0o077:
-            os.fchmod(fd, 0o600)
-    except OSError as exc:
-        os.close(fd)
-        raise PermissionError(
-            f"{path} can be accessed by other users and its permissions could not be "
-            "restricted. Use a file you own for CREDENTIALED runs."
-        ) from exc
-    return os.fdopen(fd, "a", encoding="utf-8")
+    return open_private_text_file(path, mode="a")
 
 
 def _sanitize_logprob(raw: Any) -> float:
@@ -579,10 +621,14 @@ class HostInterceptionProxy:
     def start_unix_server(self, socket_path: str | Path) -> Path:
         """Start a line-delimited JSON Unix-domain-socket server outside the sandbox."""
         path = Path(socket_path)
+        if self._private_files and path.is_symlink():
+            raise PermissionError(f"Refusing symlink target for CREDENTIALED Unix socket: {path}")
         if path.exists():
             path.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
         server = _ThreadedUnixProxyServer(str(path), _UnixProxyHandler, proxy=self)
+        if self._private_files:
+            os.chmod(path, 0o600)
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         )
@@ -721,6 +767,8 @@ class HostInterceptionProxy:
         if trace_out is not None and self._private_files:
             open_append(Path(trace_out), private=True).close()
         path = Path(socket_path)
+        if self._private_files and path.is_symlink():
+            raise PermissionError(f"Refusing symlink target for CREDENTIALED Unix socket: {path}")
         if path.exists():
             path.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -734,6 +782,8 @@ class HostInterceptionProxy:
             route_upstreams=handlers,
             api_key=api_key,
         )
+        if self._private_files:
+            os.chmod(path, 0o600)
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         )
