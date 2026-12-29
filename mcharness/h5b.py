@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.hardware import require_orcd_host_for_tier
 from mcharness.inspect_bridge import ControlArenaSettingSpec, export_inspect_eval_log
 from mcharness.judgemaxxing import TESTED_JUDGEMAXXING_SHA, dataset_tier_for_source
 from mcharness.protocols import ProtocolOutcome, assert_blind_prompt_stealth
@@ -332,6 +333,7 @@ def run_h5b_experiment(
     )
     endpoint = "mock://h5b-local" if use_mock else str(base_url)
     profile.validate_endpoint(endpoint)
+    require_orcd_host_for_tier(tier)
 
     # Verify stealth environment scrubbing removes observer tells on blind runs.
     scrubbed = scrub_environment(

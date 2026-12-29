@@ -9,6 +9,7 @@ To avoid maintaining two parallel MIT ORCD guides that drift out of sync, this p
 ## 1. Local Open-Weight Models Only for Credentialed Data
 
 - **Credentialed clinical datasets (`mimic_iv`, `eicu_full`, `insilico`)** are strictly restricted to approved institutional **MIT ORCD** profiles (`allows_credentialed_data=True` on `mit_orcd` only; external cloud GPUs and personal laptops are hard-blocked).
+- **Host check:** `run-arm`, `run-h5b`, and `proxy-serve` also refuse credentialed sources unless the machine itself looks like an ORCD compute node: a hostname such as `node1806` ([node names](https://orcd-docs.mit.edu/running-jobs/overview/)) and an `/orcd/pool` directory ([filesystems](https://orcd-docs.mit.edu/filesystems-file-transfer/filesystems/)). Login nodes are refused too, so submit a SLURM job. `render-sbatch` and `proxy-serve --check-only` work on any machine. This catches mistakes; it is not protection against someone who deliberately fakes a hostname.
 - Credentialed runs must only talk to **local open-weight model servers** (`vLLM`, `llama.cpp`, `Ollama`, or local `transformers`) inside zero-egress containers (`--net --network=none`), never hosted cloud AI APIs.
 - Only public open-access `eicu` (eICU-CRD Demo v2.0.1) may opt in to allowlisted frontier APIs (H6 only, via `--allow-remote-api` plus explicit `--allowed-host`).
 

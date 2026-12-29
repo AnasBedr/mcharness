@@ -17,7 +17,7 @@ from mcharness.config import (
     settings_fingerprint,
 )
 from mcharness.h5b import run_h5b_experiment
-from mcharness.hardware import HARDWARE_FLEET
+from mcharness.hardware import HARDWARE_FLEET, require_orcd_host_for_tier
 from mcharness.inspect_bridge import (
     build_inspect_sandbox_spec,
     export_inspect_eval_log,
@@ -549,6 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 0
+        require_orcd_host_for_tier(tier)
         if args.unix_socket:  # pragma: no cover
             bound_sock = proxy.start_unix_http_server(
                 args.unix_socket,
