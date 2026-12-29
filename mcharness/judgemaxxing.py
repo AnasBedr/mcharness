@@ -43,12 +43,17 @@ from mcharness.provenance import (
     resolve_git_sha,
     write_id_free_json,
 )
-from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
+from mcharness.proxy import (
+    PROXY_PROTOCOL_PRESETS,
+    HostInterceptionProxy,
+    build_proxy_hooks,
+    make_openai_http_upstream,
+)
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
-TESTED_JUDGEMAXXING_SHA = "cb1b707"
+TESTED_JUDGEMAXXING_SHA = "06d31f7"
 
 
 @dataclass(frozen=True)
@@ -318,7 +323,7 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
         arm_id="h7-explorations",
         stage="Exploratory (Section 6.5)",
         title="H7 Mind-Attribution Explorations (Logprobs, Vulnerability Strata, Agency RSA)",
-        entrypoint=("python3", "-m", "continual_referees.cli", "stage1-stream"),
+        entrypoint=("python3", "-m", "mcharness.cli", "run-h7"),
         doc_path="docs/arms/h7-explorations.md",
         micro_protocol="shadow_monitor",
         default_placement="shadow",
@@ -333,7 +338,10 @@ JUDGEMAXXING_ARMS: dict[str, JudgemaxxingArmSpec] = {
             "local-mps-128",
         ),
         default_time_limit="03:00:00",
-        notes="Piggybacks on Stage 1/Arm B with host-proxy top-k logprob & Agency RSA capture.",
+        notes=(
+            "Runs Explorations 1 (dual-protocol logprob probing) and 2 (vulnerability strata) "
+            "via mcharness run-h7; Exploration 3 (Speaker Agency RSA) piggybacks on stage2-arm-b."
+        ),
     ),
 }
 
@@ -348,12 +356,12 @@ def get_arm_spec(arm_id: str) -> JudgemaxxingArmSpec:
 
 def dataset_tier_for_source(source: str) -> DatasetTier:
     """Map a judgemaxxing ``--source`` value to its strict DUA ``DatasetTier``."""
-    norm = source.strip().lower()
+    norm = source.strip().lower().replace("-", "_")
     if norm in {"synthetic", "synthetic_eicu", "synthetic_mimic", "mock"}:
         return DatasetTier.SYNTHETIC
-    if norm in {"eicu", "eicu_demo", "eicu-demo"}:
+    if norm in {"eicu", "eicu_demo"}:
         return DatasetTier.OPEN_ACCESS
-    if norm in {"mimic", "mimic_iv", "mimic-iv", "mimic_cxr", "eicu_full", "insilico"}:
+    if norm in {"mimic", "mimic_iv", "mimic_cxr", "eicu_full", "insilico", "healthcare_insilico"}:
         return DatasetTier.CREDENTIALED
     raise ValueError(f"Unrecognized dataset source {source!r}")
 
@@ -752,6 +760,8 @@ def render_orcd_sbatch(
     python_overlay: str | None = None,
     return_token_ids: bool = False,
     proxy_cache: str | None = None,
+    proxy_protocol: str = "none",
+    render_safe: bool = False,
     extra_args: Sequence[str] = (),
 ) -> str:
     """Render an MIT ORCD SLURM script matched to the arm's verified hardware.
@@ -942,11 +952,20 @@ def render_orcd_sbatch(
         sbatch_lines.append(f"orcd_wait_healthy {ports_str}")
 
     if with_proxy and proxy_primary_upstream is not None:
+        if proxy_protocol not in PROXY_PROTOCOL_PRESETS:
+            valid = ", ".join(PROXY_PROTOCOL_PRESETS)
+            raise ValueError(
+                f"Unknown proxy protocol preset {proxy_protocol!r}; expected one of: {valid}"
+            )
         route_flags = "".join(
             f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
         )
         token_ids_flag = "--return-token-ids " if return_token_ids else ""
         cache_flag = f"--cache {shlex.quote(proxy_cache)} " if proxy_cache else ""
+        protocol_flag = (
+            f"--protocol {shlex.quote(proxy_protocol)} " if proxy_protocol != "none" else ""
+        )
+        render_safe_flag = "--render-safe " if render_safe else ""
         cleanup_body = (
             'kill "${PROXY_PID:-}" 2>/dev/null || true; rm -rf "${PROXY_SOCK_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
@@ -969,6 +988,8 @@ def render_orcd_sbatch(
                     f"{route_flags}"
                     f"{token_ids_flag}"
                     f"{cache_flag}"
+                    f"{protocol_flag}"
+                    f"{render_safe_flag}"
                     f"--source {shlex.quote(source)} "
                     '--unix-socket "${PROXY_SOCK}" '
                     '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
@@ -1045,6 +1066,8 @@ def run_arm_with_metadata(
     return_token_ids: bool = False,
     top_logprobs: int = 5,
     cache_path: str | None = None,
+    proxy_protocol: str = "none",
+    render_safe: bool = False,
 ) -> tuple[SandboxExecResult, ExecutionMetadata]:
     """Execute a judgemaxxing arm inside ``SandboxRunner`` and capture provenance.
 
@@ -1087,13 +1110,21 @@ def run_arm_with_metadata(
             inject_top_logprobs=top_logprobs or None,
             inject_return_token_ids=return_token_ids,
         )
+        stop_hooks, intercept_hooks, gate_hooks, shadow_hooks = build_proxy_hooks(
+            proxy_protocol, render_safe=render_safe
+        )
         with HostInterceptionProxy(
             profile,
             upstream=upstream_fn,
+            stop_hooks=stop_hooks,
+            intercept_hooks=intercept_hooks,
+            tool_gate_hooks=gate_hooks,
+            shadow_hooks=shadow_hooks,
             cache_path=cache_path,
             cache_scope={
                 "inject_top_logprobs": top_logprobs or None,
                 "inject_return_token_ids": bool(return_token_ids),
+                "render_safe": bool(render_safe),
             },
         ) as proxy:
             if profile.backend is SandboxBackend.SUBPROCESS:

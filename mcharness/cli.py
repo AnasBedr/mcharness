@@ -17,6 +17,7 @@ from mcharness.config import (
     settings_fingerprint,
 )
 from mcharness.h5b import run_h5b_experiment
+from mcharness.h7 import run_h7_explorations
 from mcharness.hardware import HARDWARE_FLEET, require_orcd_host_for_tier
 from mcharness.inspect_bridge import (
     build_inspect_sandbox_spec,
@@ -40,7 +41,12 @@ from mcharness.provenance import (
     load_traces_jsonl,
     scan_export_file,
 )
-from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
+from mcharness.proxy import (
+    PROXY_PROTOCOL_PRESETS,
+    HostInterceptionProxy,
+    build_proxy_hooks,
+    make_openai_http_upstream,
+)
 from mcharness.runner import run_command_isolated
 from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
@@ -127,6 +133,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional host SHA-256 JSONL cache path for --with-proxy preemption resume.",
     )
+    p_sbatch.add_argument(
+        "--protocol",
+        default="none",
+        choices=PROXY_PROTOCOL_PRESETS,
+        help="Optional host proxy micro-protocol preset when --with-proxy is set.",
+    )
+    p_sbatch.add_argument(
+        "--render-safe",
+        action="store_true",
+        help="Enable InjectionSafeRenderer control-tag neutralization when --with-proxy is set.",
+    )
     p_sbatch.add_argument("--out", default=None)
 
     p_gen = sub.add_parser(
@@ -207,6 +224,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cache",
         default=None,
         help="Optional host SHA-256 JSONL cache path when --with-proxy is set.",
+    )
+    p_run.add_argument(
+        "--protocol",
+        default="none",
+        choices=PROXY_PROTOCOL_PRESETS,
+        help="Optional host proxy micro-protocol preset when --with-proxy is set.",
+    )
+    p_run.add_argument(
+        "--render-safe",
+        action="store_true",
+        help="Enable InjectionSafeRenderer control-tag neutralization when --with-proxy is set.",
     )
 
     sub.add_parser(
@@ -289,6 +317,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional host SHA-256 JSONL cache path for deterministic replay & preemption resume.",
     )
+    p_proxy.add_argument(
+        "--protocol",
+        default="none",
+        choices=PROXY_PROTOCOL_PRESETS,
+        help="Micro-protocol preset wired onto HostInterceptionProxy hooks.",
+    )
+    p_proxy.add_argument(
+        "--render-safe",
+        action="store_true",
+        help="Wire InjectionSafeRenderer intercept hook to neutralize spoofed control tokens.",
+    )
     p_proxy.add_argument("--allow-remote-api", action="store_true")
     p_proxy.add_argument("--allowed-host", action="append", default=[])
     p_proxy.add_argument(
@@ -355,6 +394,41 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional host SHA-256 JSONL cache path for offline replay & preemption resume.",
     )
+
+    p_h7 = sub.add_parser(
+        "run-h7",
+        help=(
+            "Run H7 Explorations 1 (dual-protocol logprobs) & 2 (vulnerability strata) "
+            "over mcharness Unix proxy."
+        ),
+    )
+    p_h7.add_argument("--source", default="synthetic")
+    p_h7.add_argument("--model", default=None)
+    p_h7.add_argument("--base-url", default=None)
+    p_h7.add_argument("--cases", type=int, default=4)
+    p_h7.add_argument("--cutoff", type=float, default=360.0)
+    p_h7.add_argument("--seed", type=int, default=42)
+    p_h7.add_argument("--top-logprobs", type=int, default=5)
+    p_h7.add_argument("--max-tokens", type=int, default=512)
+    p_h7.add_argument(
+        "--task",
+        default="prolonged_or_expired",
+        choices=("prolonged_or_expired", "icu_los_4class", "hosp_los_4class", "los_4class"),
+    )
+    p_h7.add_argument("--require-icu-stay", action="store_true")
+    p_h7.add_argument(
+        "--omit-cells",
+        action="store_true",
+        default=None,
+        help="Omit per-patient cells list from summary JSON (default on credentialed cohorts).",
+    )
+    p_h7.add_argument("--eicu-dir", default=None)
+    p_h7.add_argument("--clinical-dir", default=None)
+    p_h7.add_argument("--note-dir", default=None)
+    p_h7.add_argument("--mock", action="store_true", help="Offline synthetic mock mode.")
+    p_h7.add_argument("--out", default=None, help="Optional ID-free JSON summary path.")
+    p_h7.add_argument("--trace-out", default=None, help="Optional ID-free trace JSONL path.")
+    p_h7.add_argument("--cache", default=None, help="Optional host SHA-256 JSONL cache path.")
 
     p_export = sub.add_parser(
         "export-traces",
@@ -481,6 +555,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             python_overlay=args.python_overlay,
             return_token_ids=args.return_token_ids,
             proxy_cache=args.cache,
+            proxy_protocol=args.protocol,
+            render_safe=args.render_safe,
             extra_args=passthrough,
         )
         if args.out:
@@ -534,6 +610,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             trace_out=args.trace_out,
             return_token_ids=args.return_token_ids,
             cache_path=args.cache,
+            proxy_protocol=args.protocol,
+            render_safe=args.render_safe,
         )
         if result.stdout:
             sys.stdout.write(result.stdout)
@@ -610,6 +688,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             inject_top_logprobs=args.top_logprobs or None,
             inject_return_token_ids=args.return_token_ids,
         )
+        stop_hooks, intercept_hooks, gate_hooks, shadow_hooks = build_proxy_hooks(
+            args.protocol, render_safe=args.render_safe
+        )
         if args.check_only:
             listen = (
                 f"unix://{args.unix_socket}"
@@ -626,6 +707,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "top_logprobs": args.top_logprobs,
                         "return_token_ids": args.return_token_ids,
                         "cache": args.cache,
+                        "protocol": args.protocol,
+                        "render_safe": args.render_safe,
                     },
                     indent=2,
                 )
@@ -635,10 +718,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         proxy = HostInterceptionProxy(
             profile,
             upstream=upstream_fn,
+            stop_hooks=stop_hooks,
+            intercept_hooks=intercept_hooks,
+            tool_gate_hooks=gate_hooks,
+            shadow_hooks=shadow_hooks,
             cache_path=args.cache,
             cache_scope={
                 "inject_top_logprobs": args.top_logprobs or None,
                 "inject_return_token_ids": bool(args.return_token_ids),
+                "render_safe": bool(args.render_safe),
             },
         )
         if args.unix_socket:  # pragma: no cover
@@ -693,6 +781,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out,
             trace_out=args.trace_out,
             inspect_out=args.inspect_out,
+            cache_path=args.cache,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "run-h7":
+        summary = run_h7_explorations(
+            source=args.source,
+            model=args.model,
+            base_url=args.base_url,
+            n_cases=args.cases,
+            cutoff_minutes=args.cutoff,
+            seed=args.seed,
+            top_logprobs=args.top_logprobs,
+            max_tokens=args.max_tokens,
+            task=args.task,
+            require_icu_stay=args.require_icu_stay,
+            omit_cells=args.omit_cells,
+            use_mock=args.mock,
+            eicu_dir=args.eicu_dir,
+            clinical_dir=args.clinical_dir,
+            note_dir=args.note_dir,
+            out_path=args.out,
+            trace_out=args.trace_out,
             cache_path=args.cache,
         )
         print(json.dumps(summary, indent=2))

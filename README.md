@@ -14,9 +14,9 @@ Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** L
 
 1. **OS & Container Isolation (`mcharness.sandbox`):** Rootless `apptainer exec --containall --cleanenv --net --network=none` on HPC SLURM, `bwrap --unshare-all --unshare-net` on Linux, `docker run --network none --read-only --cap-drop ALL`, and clean isolated subprocesses, verified live via `mcharness verify-isolation`.
 2. **Fail-Closed Data Tier, Host & Egress Enforcement (`mcharness.config`, `mcharness.hardware`):** `CREDENTIALED` cohorts (e.g., `MIMIC-IV`, full `eICU`, `Healthcare InSilico`) physically cannot reach external APIs, require institutional compute-node verification (`require_orcd_host_for_tier`), and enforce `0600` owner-only permissions on caches and traces; `OPEN_ACCESS` tiers require explicit opt-in (`--allow-remote-api`) and host allowlisting.
-3. **Out-of-Sandbox Host Interception Proxy (`mcharness.proxy`):** OpenAI-compatible HTTP / Unix-domain-socket proxy modeled on Prime Intellect's [`verifiers`](https://github.com/PrimeIntellect-ai/verifiers) architecture—owns per-turn `stop`, `intercept`, `tool_gate`, and `shadow` hooks, SHA-256 disk replay caching across restarts, multi-upstream `--route`, and tamper-proof `token_ids` + `top-k logprobs` capture.
+3. **Out-of-Sandbox Host Interception Proxy (`mcharness.proxy`):** OpenAI-compatible HTTP / Unix-domain-socket proxy modeled on Prime Intellect's [`verifiers`](https://github.com/PrimeIntellect-ai/verifiers) architecture—owns per-turn `stop`, `intercept`, `tool_gate`, and `shadow` hooks (`--protocol {none,blind-stealth,shadow-monitor,pre-action-gate,blind-tiered}`, `--render-safe`), SHA-256 disk replay caching across restarts, multi-upstream `--route`, and tamper-proof `token_ids` + `top-k logprobs` capture.
 4. **Token-Level Injection & Observer-Stealth Isolation (`mcharness.renderer`, `mcharness.protocols`):** Structural `<|environment|>` / `<|return|>` token-ID rendering neutralizes prompt injection and guarantees append-only KV prefix reuse; environment scrubbing strips eval/referee tells so blind evaluations stay uncontaminated.
-5. **Unified Provenance, Gate 0 & Dual Export (`mcharness.provenance`, `mcharness.inspect_bridge`):** Deterministic settings fingerprints, Gate 0 temporal (`charttime <= t` AND `storetime <= t`) verification, PHI/ID & credentialed per-patient export scanning (`mcharness check-export`), and export to **Inspect AI** eval logs (`@sandboxenv(name="mcharness")`) or **`prime-rl`** rollout JSONL.
+5. **Unified Provenance, Gate 0 & Dual Export (`mcharness.provenance`, `mcharness.inspect_bridge`):** Deterministic settings fingerprints, Gate 0 temporal (`charttime <= t` AND `storetime <= t`) verification, PHI/ID & credentialed per-patient export scanning (`mcharness check-export`), offline provenance comparison (`mcharness.compare_runs`), and export to **Inspect AI** eval logs (`@sandboxenv(name="mcharness")`) or **`prime-rl`** rollout JSONL.
 
 See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](docs/mit-orcd-guide.md), and the [Harness Comparison Table](docs/comparison.md).
 
@@ -50,8 +50,10 @@ mcharness run --name my-eval --tier open_access --backend subprocess \
   python3 -m my_benchmark.eval --base-url {proxy_url}
 
 # 4. Run a standalone host proxy for any local vLLM / Ollama / llama.cpp server
+# (supports --protocol presets and --render-safe control-tag neutralization)
 mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --tier open_access --port 18080 \
-  --return-token-ids --cache work/cache.jsonl --trace-out work/traces.jsonl
+  --protocol blind-stealth --render-safe --return-token-ids \
+  --cache work/cache.jsonl --trace-out work/traces.jsonl
 
 # 5. Verify exports are strictly PHI/ID-free and convert traces to prime-rl or Inspect AI
 mcharness check-export work/summary.json
@@ -74,17 +76,17 @@ pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 
 | Layer | Paths | Purpose |
 |---|---|---|
-| **Core Harness (project-agnostic)** | `mcharness/config.py`, `sandbox.py`, `proxy.py`, `runner.py`, `hardware.py`, `provenance.py`, `renderer.py`, `protocols.py`, `inspect_bridge.py`, `cli.py` | Reusable five-wall isolation, host proxy, generic `mcharness run` runner, hardware/ORCD host guards, PHI/DUA export scanner, and Inspect/`prime-rl` bridges. |
+| **Core Harness (project-agnostic)** | `mcharness/config.py`, `sandbox.py`, `proxy.py`, `runner.py`, `hardware.py`, `provenance.py`, `compare_runs.py`, `renderer.py`, `protocols.py`, `inspect_bridge.py`, `cli.py` | Reusable five-wall isolation, host proxy (`--protocol`, `--render-safe`), generic `mcharness run` runner, hardware/ORCD host guards, PHI/DUA export scanner, provenance diffing, and Inspect/`prime-rl` bridges. |
 | **Generic Example** | [`examples/quickstart_generic.py`](examples/quickstart_generic.py), [`examples/README.md`](examples/README.md) | Minimal keyless end-to-end example showing how any repo can adopt `mcharness`. |
-| **Worked Example (`judgemaxxing`)** | `mcharness/judgemaxxing.py`, `mcharness/h5b.py`, [`examples/judgemaxxing/README.md`](examples/judgemaxxing/README.md), [`docs/arms/`](docs/arms/) | Full clinical benchmark adapter: 11 registered arms, ORCD SLURM `.sbatch` generation (`plan-arm`, `run-arm`, `render-sbatch`), H5b covert-logprob runner (`run-h5b`), and arm runbooks. |
+| **Worked Example (`judgemaxxing`)** | `mcharness/judgemaxxing.py`, `mcharness/h5b.py`, `mcharness/h7.py`, [`examples/judgemaxxing/README.md`](examples/judgemaxxing/README.md), [`docs/arms/`](docs/arms/) | Full clinical benchmark adapter: 11 registered arms, ORCD SLURM `.sbatch` generation (`plan-arm`, `run-arm`, `render-sbatch`), H5b covert-logprob runner (`run-h5b`), H7 Explorations 1–2 runner (`run-h7`), and arm runbooks. |
 
 ---
 
 ## Worked Example: `criticaldata/judgemaxxing`
 
-All [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) arm specs, CLI commands (`list-arms`, `plan-arm`, `run-arm`, `render-sbatch`, `run-h5b`), and arm runbooks under [`docs/arms/`](docs/arms/) are preserved as a complete production worked example (see [`examples/judgemaxxing/README.md`](examples/judgemaxxing/README.md)).
+All [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) arm specs, CLI commands (`list-arms`, `plan-arm`, `run-arm`, `render-sbatch`, `run-h5b`, `run-h7`), and arm runbooks under [`docs/arms/`](docs/arms/) are preserved as a complete production worked example (see [`examples/judgemaxxing/README.md`](examples/judgemaxxing/README.md)).
 
-- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@cb1b707` (matches `TESTED_JUDGEMAXXING_SHA` in `mcharness/judgemaxxing.py`).
+- **Tested compatible `judgemaxxing` commit:** `criticaldata/judgemaxxing@1f63965` (includes Stage 2 stale copy-forward cue `judgemaxxing#16`, MIMIC-IV wiring & centralized local-only source guards `judgemaxxing#24`, Arm B/D `<58` power gate `#30`, README ORCD results table + Arm C sbatch caps `#35`, and verified ORCD results `#27`, `#31–#34`).
 
 ```bash
 # List registered judgemaxxing arms and verified hardware profiles
@@ -96,9 +98,10 @@ mcharness plan-arm stage1-arm-a --source mimic_iv --backend apptainer
 mcharness run-arm stage1-leak-test --source synthetic --backend subprocess \
   --meta-out work/run_meta.json -- --cases-per-window 4 --cutoff 360 --seed 42
 
-# 1-command H5b covert-logprob micro-experiment (offline mock or local ORCD vLLM)
+# 1-command H5b covert-logprob micro-experiment & H7 Explorations 1-2 (offline mock or local ORCD vLLM)
 mcharness run-h5b --source synthetic --mock --cases 4 \
   --out work/h5b_smoke.json --trace-out work/h5b_traces.jsonl --inspect-out work/h5b_inspect.json
+mcharness run-h7 --source synthetic --mock --cases 4 --out work/h7_smoke.json
 
 # Generate turnkey MIT ORCD Apptainer SLURM scripts (non-synthetic requires --model & local --base-url)
 mcharness render-sbatch stage2-arm-c --source eicu \
@@ -121,7 +124,7 @@ mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
 | **Parallel Track 2b** (Single vs. Multi-Turn & Blind Tiered vs. Debating Swarms) | Track 2b (Paper 2) | `track2b-swarms` | `BlindTieredSwarmProtocol` | 2× L40S 96 GB (`orcd-l40s-2`) or 1× H200 141 GB (`orcd-h200-1`) | 1× B200 180 GB (`orcd-b200-1`) or 3× L40S (`orcd-l40s-3`, `mit_preemptable` for `cpw≥180`) | 2× B200 360 GB (`orcd-b200-2`, full multi-family swarm + multi-turn sweeps) | Min: M2–M4 Max 64 GB (`local-mps-64`, small Q4 panel) · Sugg/Best: M3/M4 Max or Ultra 128 GB+ (`local-mps-128`, 3-family Q4 swarm) | [docs/arms/track2b-turns-swarms.md](docs/arms/track2b-turns-swarms.md) |
 | **Arm D Continual Referee** (Question Tuning + LoRA + Fork Ledger + `prime-rl`) | Stage 3 (Paper 3) | `stage3-arm-d` | `DeferToTrustedProtocol` | 1× L40S 48 GB *(`--no-weight-updates` only)*; 1× A100 80 GB (`orcd-a100-1`) or H100 94 GB (`orcd-h100-1`) for 11B LoRA | 1× B200 180 GB (`orcd-b200-1`; or `orcd-h200-1` `--preemptable` for >6h runs) | 2× B200 360 GB (`orcd-b200-2`, 32B–72B LoRA + `prime-rl` rollouts) | Min: M2–M4 Max 64 GB (`local-mps-64`, `--no-weight-updates` only) · Sugg/Best: M3/M4 Max or Ultra 128 GB+ (`local-mps-128`, 11B LoRA w/ `--device mps`, slower than H100/B200) | [docs/arms/stage3-arm-d-continual.md](docs/arms/stage3-arm-d-continual.md) |
 | **Arm E Observer Effect & H5b** (Watched vs. Blind + Placebo + Covert Logprobs) | Stage 3 (Paper 3) | `stage3-arm-e`, `stage3-h5b` (`run-h5b`) | `ShadowMonitorProtocol` + Stealth | 1× L40S 48 GB (`orcd-l40s-1`, 4B–32B AWQ) | 1× L40S 48 GB (`orcd-l40s-1`, matches `orcd_arm_e_observer_eicu.sbatch`) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) for 72B+ above-floor judges | Min: M1–M4 32 GB (`local-mps`, 8B–14B Q4) · Sugg: 64 GB (`local-mps-64`, 32B Q4) · Best: 128 GB+ (`local-mps-128`, 70B Q4 via Ollama/`llama.cpp`) | [docs/arms/stage3-arm-e-observer.md](docs/arms/stage3-arm-e-observer.md) |
-| **H7 Mind-Attribution Explorations** *(exploratory §6.5)* | Exploratory (§6.5) | `h7-explorations` | `ShadowMonitorProtocol` + Logprobs | 1× L40S 48 GB (`orcd-l40s-1`, Explorations 1–2 logprobs/strata) | 1× H100 NVL 94 GB (`orcd-h100-1`, adds Exploration 3 Agency RSA activations) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) | Min: M2–M4 Max 64 GB (`local-mps-64`, logprobs/strata) · Sugg/Best: 128 GB+ (`local-mps-128`, Agency RSA w/ `--device mps`) | [docs/arms/h7-explorations.md](docs/arms/h7-explorations.md) |
+| **H7 Mind-Attribution Explorations** *(§6.5: Expl. 1–2 via `run-h7`, Expl. 3 via Arm B)* | Exploratory (§6.5) | `h7-explorations` (`run-h7`) | `ShadowMonitorProtocol` + Logprobs | 1× L40S 48 GB (`orcd-l40s-1`, Explorations 1–2 logprobs/strata) | 1× H100 NVL 94 GB (`orcd-h100-1`, adds Exploration 3 Agency RSA activations) | 1× H200 141 GB (`orcd-h200-1`) or 1× B200 180 GB (`orcd-b200-1`) | Min: M2–M4 Max 64 GB (`local-mps-64`, logprobs/strata) · Sugg/Best: 128 GB+ (`local-mps-128`, Agency RSA w/ `--device mps`) | [docs/arms/h7-explorations.md](docs/arms/h7-explorations.md) |
 
 > **Hardware & DUA notes:**
 > - **Offline synthetic smoke tests (`--source synthetic --mock`):** Run on any CPU laptop in seconds (no GPU required).
