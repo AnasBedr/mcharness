@@ -21,6 +21,7 @@ import socketserver
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -233,6 +234,20 @@ def _default_mock_upstream(req: InterceptionRequest) -> dict[str, Any]:
     }
 
 
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _normalize_cache_endpoint(endpoint: str) -> str:
+    """Strip ephemeral loopback ports so restarted local servers hit the same cache."""
+    parsed = urllib.parse.urlsplit(endpoint.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme in {"http", "https"} and host in _LOOPBACK_HOSTS:
+        return urllib.parse.urlunsplit(
+            (parsed.scheme, "127.0.0.1", parsed.path, parsed.query, "")
+        )
+    return endpoint
+
+
 def make_proxy_cache_key(
     request: InterceptionRequest,
     *,
@@ -241,7 +256,7 @@ def make_proxy_cache_key(
     """Compute a deterministic SHA-256 cache key for an intercepted request."""
     key_doc: dict[str, Any] = {
         "kind": request.kind,
-        "endpoint": request.endpoint,
+        "endpoint": _normalize_cache_endpoint(request.endpoint),
         "payload": request.payload,
     }
     if cache_scope:

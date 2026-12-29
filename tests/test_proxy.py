@@ -696,6 +696,55 @@ def test_proxy_sha256_cache_replays_and_preserves_security_gates(tmp_path: Path)
     assert make_proxy_cache_key(req, cache_scope={"top_logprobs": 5}) != make_proxy_cache_key(
         req, cache_scope={"top_logprobs": 0}
     )
+    # Ephemeral loopback port / host alias differences still hit the same cache key,
+    # while distinct routes and non-loopback ports remain distinct.
+    req_new_port = InterceptionRequest(
+        session_id="s-cache-3",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://127.0.0.1:29123/v1",
+        payload=req.payload,
+    )
+    req_localhost = InterceptionRequest(
+        session_id="s-cache-4",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://localhost:8000/v1",
+        payload=req.payload,
+    )
+    req_ipv6 = InterceptionRequest(
+        session_id="s-cache-5",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://[::1]:8001/v1",
+        payload=req.payload,
+    )
+    req_diff_route = InterceptionRequest(
+        session_id="s-cache-6",
+        turn_index=0,
+        kind="model_call",
+        endpoint="http://127.0.0.1:18000/u/judge/v1",
+        payload=req.payload,
+    )
+    req_remote_a = InterceptionRequest(
+        session_id="s-cache-7",
+        turn_index=0,
+        kind="model_call",
+        endpoint="https://api.example.com:8443/v1",
+        payload=req.payload,
+    )
+    req_remote_b = InterceptionRequest(
+        session_id="s-cache-8",
+        turn_index=0,
+        kind="model_call",
+        endpoint="https://api.example.com:9443/v1",
+        payload=req.payload,
+    )
+    assert make_proxy_cache_key(req) == make_proxy_cache_key(req_new_port)
+    assert make_proxy_cache_key(req) == make_proxy_cache_key(req_localhost)
+    assert make_proxy_cache_key(req) == make_proxy_cache_key(req_ipv6)
+    assert make_proxy_cache_key(req) != make_proxy_cache_key(req_diff_route)
+    assert make_proxy_cache_key(req_remote_a) != make_proxy_cache_key(req_remote_b)
 
     # -inf server logprobs under keys like "dob" are clamped to finite -100.0 so trace
     # export stays valid JSON and passes finite <= 0.0 PHI checks, while +inf is untouched.
