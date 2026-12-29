@@ -133,7 +133,7 @@ def scan_for_phi_and_ids(
     if isinstance(obj, Mapping):
         in_cred = _in_credentialed or _is_credentialed_export_payload(obj)
         if in_cred:
-            if isinstance(obj.get("cells"), (list, tuple)) and len(obj["cells"]) > 0:
+            if isinstance(obj.get("cells"), (list, tuple, Mapping)) and len(obj["cells"]) > 0:
                 findings.append(
                     ExportFinding(
                         kind="credentialed_per_patient_cells",
@@ -144,7 +144,7 @@ def scan_for_phi_and_ids(
                         ),
                     )
                 )
-            if isinstance(obj.get("outcomes"), (list, tuple)) and len(obj["outcomes"]) > 0:
+            if isinstance(obj.get("outcomes"), (list, tuple, Mapping)) and len(obj["outcomes"]) > 0:
                 findings.append(
                     ExportFinding(
                         kind="credentialed_per_patient_outcomes",
@@ -152,6 +152,17 @@ def scan_for_phi_and_ids(
                         detail=(
                             "Credentialed clinical export contains per-patient outcomes; "
                             "omit outcomes and export aggregates only."
+                        ),
+                    )
+                )
+            if "case_id" in obj:
+                findings.append(
+                    ExportFinding(
+                        kind="credentialed_per_patient_case_id",
+                        locus=f"{prefix}.case_id",
+                        detail=(
+                            "Credentialed clinical export contains per-patient case_id records; "
+                            "strip per-case rows and export aggregates only."
                         ),
                     )
                 )

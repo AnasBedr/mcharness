@@ -345,6 +345,47 @@ def test_credentialed_export_rejects_per_patient_cells_but_allows_aggregates(
         for f in scan_for_phi_and_ids(sibling_list_declared)
     )
 
+    # Arbitrary key names (rows / per_case / cell_records) containing case_id, dict-valued
+    # cells/outcomes, and flat JSONL rows with case_id are all refused on credentialed data.
+    for key_name in ("rows", "per_case", "cell_records"):
+        renamed_rows = {
+            "source": "mimic_iv",
+            key_name: [{"case_id": "mimic_case_0001", "chosen_letter": "A"}],
+        }
+        assert any(
+            f.kind == "credentialed_per_patient_case_id"
+            for f in scan_for_phi_and_ids(renamed_rows)
+        ), f"Expected case_id refusal for credentialed {key_name!r}"
+
+    dict_cells = {
+        "source": "mimic_iv",
+        "cells": {"c1": {"chosen_letter": "A"}},
+    }
+    assert any(
+        f.kind == "credentialed_per_patient_cells" for f in scan_for_phi_and_ids(dict_cells)
+    )
+    dict_outcomes = {
+        "dataset_tier": "credentialed",
+        "outcomes": {"c1": {"flagged": True}},
+    }
+    assert any(
+        f.kind == "credentialed_per_patient_outcomes" for f in scan_for_phi_and_ids(dict_outcomes)
+    )
+    flat_case_jsonl = tmp_path / "flat_cred_cases.jsonl"
+    flat_case_jsonl.write_text(
+        json.dumps({"dataset_source": "mimic_iv", "case_id": "case_0001", "adopted": True}) + "\n",
+        encoding="utf-8",
+    )
+    assert any(
+        f.kind == "credentialed_per_patient_case_id" for f in scan_export_file(flat_case_jsonl)
+    )
+    # Open-access eICU rows with case_id still pass.
+    open_rows = {
+        "source": "eicu",
+        "rows": [{"case_id": "eicu_case_0001", "chosen_letter": "B"}],
+    }
+    assert scan_for_phi_and_ids(open_rows) == []
+
     # Credentialed JSONL trace rows (e.g. proxy_traces.jsonl / h5b_traces.jsonl) are refused,
     # even when the credentialed source is declared only in a separate metadata line.
     cred_trace_file = tmp_path / "mimic_traces.jsonl"
