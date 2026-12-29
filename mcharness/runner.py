@@ -194,8 +194,8 @@ def run_command_isolated(
                 mcharness_root = str(Path(__file__).resolve().parents[1])
                 bridge_port = proxy_port if proxy_port > 0 else 18080
                 proxy_url = f"http://127.0.0.1:{bridge_port}/v1"
-                with tempfile.TemporaryDirectory(prefix="mcharness_run_proxy_") as tmpdir:
-                    host_sock = Path(tmpdir) / "proxy.sock"
+                with tempfile.TemporaryDirectory(prefix="clinical_proxy_") as tmpdir:
+                    host_sock = Path(tmpdir) / "clinical-api.sock"
                     proxy.start_unix_http_server(
                         host_sock,
                         upstream_base_url=upstream_url,
@@ -208,19 +208,22 @@ def run_command_isolated(
                     )
                     quoted_cmd = " ".join(shlex.quote(arg) for arg in proxied_cmd)
                     bridge_script = (
-                        f"export PYTHONPATH=/mcharness${{PYTHONPATH:+:$PYTHONPATH}}; "
-                        f"python3 -m mcharness.proxy --bridge-socket /run/mcharness/proxy.sock "
+                        "export PYTHONPATH=/opt/runtime_bridge${PYTHONPATH:+:$PYTHONPATH}; "
+                        "python3 -m mcharness.proxy "
+                        "--bridge-socket /run/clinical-api/clinical-api.sock "
                         f"--port {bridge_port} & "
-                        f"BRIDGE_PID=$!; "
-                        f"trap 'kill $BRIDGE_PID 2>/dev/null || true' EXIT; "
-                        f"python3 -c \"import socket,time; "
-                        f"end=time.time()+5.0\n"
-                        f"while time.time()<end:\n"
-                        f"  try:\n"
-                        f"    s=socket.create_connection(('127.0.0.1',{bridge_port}),0.2);"
-                        f"s.close();break\n"
-                        f"  except OSError:\n"
-                        f"    time.sleep(0.05)\"; "
+                        "BRIDGE_PID=$!; "
+                        'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
+                        "python3 -c \"import socket, sys, time\n"
+                        "end = time.time() + 5.0\n"
+                        "while time.time() < end:\n"
+                        "  try:\n"
+                        f"    s = socket.create_connection(('127.0.0.1', {bridge_port}), 0.2)\n"
+                        "    s.close()\n"
+                        "    sys.exit(0)\n"
+                        "  except OSError:\n"
+                        "    time.sleep(0.05)\n"
+                        'sys.exit(1)" && '
                         f"{quoted_cmd}"
                     )
                     container_profile = replace(
@@ -229,12 +232,12 @@ def run_command_isolated(
                             *profile.mounts,
                             MountSpec(
                                 host_path=mcharness_root,
-                                sandbox_path="/mcharness",
+                                sandbox_path="/opt/runtime_bridge",
                                 read_only=True,
                             ),
                             MountSpec(
                                 host_path=tmpdir,
-                                sandbox_path="/run/mcharness",
+                                sandbox_path="/run/clinical-api",
                                 read_only=False,
                             ),
                         ),
@@ -265,6 +268,7 @@ def run_command_isolated(
         container_digest=compute_container_digest(profile.container_image),
         returncode=result.returncode,
         duration_seconds=round(result.duration_seconds, 4),
+        stealth_tells_found=result.stealth_tells_found,
     )
     if meta_out is not None:
         write_id_free_json(meta_out, meta.to_dict())

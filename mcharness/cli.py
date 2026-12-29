@@ -252,12 +252,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Additional named upstream route as NAME=URL (served at /u/NAME/v1/...).",
     )
-    p_proxy.add_argument("--source", default="eicu", help="Dataset source for DUA tier checks.")
+    p_proxy.add_argument(
+        "--source",
+        default=None,
+        help="Dataset source for DUA tier checks (default: eicu when --tier is omitted).",
+    )
     p_proxy.add_argument(
         "--tier",
         default=None,
         choices=[t.value for t in DatasetTier],
-        help="Explicit dataset tier override (for non-judgemaxxing projects).",
+        help="Explicit dataset tier for non-judgemaxxing projects (cannot conflict with --source).",
     )
     p_proxy.add_argument("--host", default="127.0.0.1", help="Loopback bind host.")
     p_proxy.add_argument("--port", type=int, default=18080, help="Loopback bind port.")
@@ -564,10 +568,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "proxy-serve":
-        tier = DatasetTier(args.tier) if args.tier else dataset_tier_for_source(args.source)
+        if args.source is not None and args.tier is not None:
+            source_tier = dataset_tier_for_source(args.source)
+            explicit_tier = DatasetTier(args.tier)
+            if explicit_tier is not source_tier:
+                raise ValueError(
+                    f"Conflicting --source {args.source!r} ({source_tier.value}) and "
+                    f"--tier {explicit_tier.value!r}: pass only one or matching values."
+                )
+            tier = source_tier
+            profile_name = f"proxy-{args.source}"
+        elif args.tier is not None:
+            tier = DatasetTier(args.tier)
+            profile_name = f"proxy-{tier.value}"
+        else:
+            effective_source = args.source or "eicu"
+            tier = dataset_tier_for_source(effective_source)
+            profile_name = f"proxy-{effective_source}"
         policy = NetworkPolicy.ALLOWLIST if args.allow_remote_api else NetworkPolicy.DENY_ALL
         profile = IsolationProfile(
-            name=f"proxy-{args.source}",
+            name=profile_name,
             dataset_tier=tier,
             backend=SandboxBackend.SUBPROCESS,
             network_policy=policy,

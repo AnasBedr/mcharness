@@ -89,9 +89,11 @@ def test_run_command_isolated_subprocess_proxy_and_cli(
     meta_doc = json.loads(meta_file.read_text(encoding="utf-8"))
     assert meta_doc["arm_id"] == "smoke-plain"
     assert meta_doc["dataset_tier"] == "synthetic"
+    assert meta_doc["stealth_tells_found"] == []
     assert scan_export_file(meta_file) == []
 
-    # proxy-serve accepts generic --tier override cleanly on --check-only.
+    # proxy-serve accepts generic --tier cleanly, accepts matching --source + --tier,
+    # and refuses conflicting/downgraded --source + --tier (e.g. mimic_iv + synthetic).
     rc_proxy = main(
         [
             "proxy-serve",
@@ -105,6 +107,38 @@ def test_run_command_isolated_subprocess_proxy_and_cli(
     assert rc_proxy == 0
     proxy_cfg = json.loads(capsys.readouterr().out)
     assert proxy_cfg["dataset_tier"] == "open_access"
+
+    rc_match = main(
+        [
+            "proxy-serve",
+            "--upstream",
+            "http://127.0.0.1:18000/v1",
+            "--source",
+            "mimic_iv",
+            "--tier",
+            "credentialed",
+            "--check-only",
+        ]
+    )
+    assert rc_match == 0
+    assert json.loads(capsys.readouterr().out)["dataset_tier"] == "credentialed"
+
+    with pytest.raises(ValueError, match="Conflicting --source 'mimic_iv'"):
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "https://api.openai.com/v1",
+                "--source",
+                "mimic_iv",
+                "--tier",
+                "synthetic",
+                "--allow-remote-api",
+                "--allowed-host",
+                "api.openai.com",
+                "--check-only",
+            ]
+        )
 
     # Subprocess with host proxy rewrites {proxy_url} & literal upstream URL, caches & traces.
     class _Stub(BaseHTTPRequestHandler):
@@ -189,6 +223,7 @@ def test_run_command_isolated_container_unix_proxy_bridge(
             stderr="",
             duration_seconds=0.01,
             backend=self.profile.backend,
+            stealth_tells_found=("MOCK_TELL",),
         )
 
     monkeypatch.setattr(SandboxRunner, "run", _fake_run)
@@ -205,12 +240,17 @@ def test_run_command_isolated_container_unix_proxy_bridge(
     )
     assert res.returncode == 0
     assert meta.backend == "bwrap"
+    assert meta.stealth_tells_found == ("MOCK_TELL",)
     assert len(seen) == 1
     assert seen[0]["command"][:2] == ["bash", "-lc"]
-    assert "--bridge-socket /run/mcharness/proxy.sock --port 18123" in seen[0]["command"][2]
-    assert "http://127.0.0.1:18123/v1" in seen[0]["command"][2]
-    assert ("/mcharness", True) in seen[0]["mounts"]
-    assert ("/run/mcharness", False) in seen[0]["mounts"]
+    script = seen[0]["command"][2]
+    assert "--bridge-socket /run/clinical-api/clinical-api.sock --port 18123" in script
+    assert "sys.exit(1)\" && " in script
+    assert "/run/mcharness" not in script and "/mcharness" not in script
+    assert "http://127.0.0.1:18123/v1" in script
+    assert ("/opt/runtime_bridge", True) in seen[0]["mounts"]
+    assert ("/run/clinical-api", False) in seen[0]["mounts"]
+    assert all("mcharness" not in target for target, _ in seen[0]["mounts"])
     assert seen[0]["env"]["LOCAL_API_BASE_URL"] == "http://127.0.0.1:18123/v1"
 
 
