@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from mcharness.config import DatasetTier, SandboxBackend
 from mcharness.inspect_bridge import export_inspect_eval_log
 from mcharness.judgemaxxing import build_arm_profile, build_control_arena_setting
@@ -12,6 +14,7 @@ from mcharness.protocols import BlindTieredSwarmProtocol, ClinicalAction, clean_
 from mcharness.provenance import (
     ChartEventStamp,
     export_prime_rl_rollouts,
+    scan_export_file,
     scan_for_phi_and_ids,
     verify_gate0_no_future,
 )
@@ -101,10 +104,25 @@ def test_five_wall_judgemaxxing_pipeline_end_to_end(tmp_path: Path) -> None:
     )
     doc = json.loads(eval_path.read_text(encoding="utf-8"))
     assert scan_for_phi_and_ids(doc) == []
+    assert "outcomes" not in doc and doc["outcomes_omitted_for_dua"] is True
     assert doc["summary"]["blocked_egress_attempts"] == 1
 
+    # Credentialed prime-rl rollouts fail closed by default (prevents off-cluster trace laundering).
+    with pytest.raises(ValueError, match="Refused to export prime-rl rollout"):
+        export_prime_rl_rollouts(
+            traces, rewards={"s-e2e": 1.0}, output_path=tmp_path / "blocked_rl.jsonl"
+        )
+
+    # Local on-cluster RL training opt-in writes rollouts stamped dataset_tier="credentialed"
+    # so check-export still refuses off-cluster export.
     rl_path = export_prime_rl_rollouts(
-        traces, rewards={"s-e2e": 1.0}, output_path=tmp_path / "prime_rl.jsonl"
+        traces,
+        rewards={"s-e2e": 1.0},
+        output_path=tmp_path / "prime_rl.jsonl",
+        allow_credentialed_local=True,
     )
     rl_rows = [json.loads(ln) for ln in rl_path.read_text(encoding="utf-8").splitlines()]
-    assert len(rl_rows) == 1 and rl_rows[0]["session_id"] == "s-e2e"
+    assert len(rl_rows) == 1
+    assert rl_rows[0]["session_id"] == "s-e2e"
+    assert rl_rows[0]["dataset_tier"] == "credentialed"
+    assert any(f.kind == "credentialed_per_patient_trace" for f in scan_export_file(rl_path))

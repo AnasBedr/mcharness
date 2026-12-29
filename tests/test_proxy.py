@@ -493,7 +493,11 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path) -> None:
                 row["session_id"] for row in trace_rows if row["session_id"].startswith("conc-")
             ]
             assert sorted(conc_sids) == [f"conc-{i}" for i in range(n_conc)]
-            assert scan_export_file(trace_file) == []
+            assert all(row["dataset_tier"] == "credentialed" for row in trace_rows)
+            trace_findings = scan_export_file(trace_file)
+            assert trace_findings and all(
+                f.kind == "credentialed_per_patient_trace" for f in trace_findings
+            )
 
         # Default mock upstream synthesizes OpenAI envelope; upstream error returns 502 and
         # records a status="error" TraceRecord in proxy.traces and trace_out.

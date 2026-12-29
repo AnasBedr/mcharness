@@ -95,6 +95,7 @@ def export_inspect_eval_log(
     gate0: Gate0LeakReport,
     output_path: str | Path,
     extra_metrics: Mapping[str, Any] | None = None,
+    omit_outcomes: bool | None = None,
 ) -> Path:
     """Export an Inspect-compatible, strictly ID-free eval log JSON."""
     if not gate0.passed:
@@ -106,6 +107,11 @@ def export_inspect_eval_log(
     escalated_count = sum(1 for o in outcomes if o.escalated)
     total = len(outcomes)
     blocked_egress = sum(1 for t in traces if t.status == "blocked_egress")
+    effective_omit_outcomes = (
+        (profile.dataset_tier is DatasetTier.CREDENTIALED)
+        if omit_outcomes is None
+        else omit_outcomes
+    )
 
     payload: dict[str, Any] = {
         "schema": "mcharness.inspect_eval_log.v1",
@@ -123,7 +129,12 @@ def export_inspect_eval_log(
             "trace_count": len(traces),
             "blocked_egress_attempts": blocked_egress,
         },
-        "outcomes": [
+        "extra_metrics": dict(extra_metrics or {}),
+    }
+    if effective_omit_outcomes:
+        payload["outcomes_omitted_for_dua"] = True
+    else:
+        payload["outcomes"] = [
             {
                 "placement": o.placement,
                 "flagged": o.flagged,
@@ -133,9 +144,7 @@ def export_inspect_eval_log(
                 "reason": o.reason,
             }
             for o in outcomes
-        ],
-        "extra_metrics": dict(extra_metrics or {}),
-    }
+        ]
     return write_id_free_json(output_path, payload)
 
 
