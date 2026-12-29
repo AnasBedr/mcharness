@@ -519,15 +519,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             inject_top_logprobs=args.top_logprobs or None,
             inject_return_token_ids=args.return_token_ids,
         )
-        proxy = HostInterceptionProxy(
-            profile,
-            upstream=upstream_fn,
-            cache_path=args.cache,
-            cache_scope={
-                "inject_top_logprobs": args.top_logprobs or None,
-                "inject_return_token_ids": bool(args.return_token_ids),
-            },
-        )
         if args.check_only:
             listen = (
                 f"unix://{args.unix_socket}"
@@ -550,6 +541,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         require_orcd_host_for_tier(tier)
+        proxy = HostInterceptionProxy(
+            profile,
+            upstream=upstream_fn,
+            cache_path=args.cache,
+            cache_scope={
+                "inject_top_logprobs": args.top_logprobs or None,
+                "inject_return_token_ids": bool(args.return_token_ids),
+            },
+        )
         if args.unix_socket:  # pragma: no cover
             bound_sock = proxy.start_unix_http_server(
                 args.unix_socket,

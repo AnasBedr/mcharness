@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from mcharness import hardware, judgemaxxing
+from mcharness import hardware, judgemaxxing, provenance, proxy
 from mcharness.cli import main
 from mcharness.config import DatasetTier, SandboxBackend
 from mcharness.h5b import run_h5b_experiment
@@ -124,6 +124,37 @@ def test_proxy_serve_refuses_credentialed_off_orcd(
     # --check-only prints the settings without serving anything, so it works anywhere.
     assert main([*argv, "--check-only"]) == 0
     assert "credentialed" in capsys.readouterr().out
+
+
+def test_proxy_serve_reads_call_cache_only_after_host_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    """Cached credentialed responses must not be read off ORCD."""
+    loaded: list[str] = []
+
+    class _RecordingCache:
+        def __init__(self, path, *args, **kwargs) -> None:
+            loaded.append(str(path))
+
+    def _stop(self, *args, **kwargs):
+        raise RuntimeError("stop before serving")
+
+    monkeypatch.setattr(provenance, "SHA256CallCache", _RecordingCache)
+    monkeypatch.setattr(proxy.HostInterceptionProxy, "start_http_server", _stop)
+    cache = str(tmp_path / "calls.jsonl")
+    argv = ["proxy-serve", "--upstream", "http://127.0.0.1:9/v1", "--source", "mimic_iv"]
+    argv += ["--cache", cache]
+
+    request.getfixturevalue("laptop_host")
+    with pytest.raises(PermissionError, match=REFUSED):
+        main(argv)
+    assert main([*argv, "--check-only"]) == 0
+    assert loaded == []
+
+    request.getfixturevalue("orcd_host")
+    with pytest.raises(RuntimeError, match="stop before serving"):
+        main(argv)
+    assert loaded == [cache]
 
 
 def test_rendering_sbatch_works_off_orcd(laptop_host: None) -> None:
