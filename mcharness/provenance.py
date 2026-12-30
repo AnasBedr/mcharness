@@ -539,6 +539,7 @@ def load_traces_jsonl(path: str | Path) -> list[TraceRecord]:
                     latency_ms=float(row.get("latency_ms", 0.0)),
                     timestamp_unix=float(row.get("timestamp_unix", 0.0)),
                     dataset_tier=str(row.get("dataset_tier", "")),
+                    choice_count=int(row.get("choice_count", 1)),
                 )
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -569,6 +570,12 @@ def export_prime_rl_rollouts(
     for idx, trace in enumerate(traces):
         if not trace.allowed:
             continue
+        if trace.choice_count > 1:
+            raise ValueError(
+                f"Refused to export multi-choice trace (session_id={trace.session_id!r}, "
+                f"choice_count={trace.choice_count}) to prime-rl rollouts: single-choice "
+                "completions (n=1) are required so token IDs and logprobs stay aligned."
+            )
         row: dict[str, Any] = {
             "session_id": trace.session_id,
             "turn_index": trace.turn_index,

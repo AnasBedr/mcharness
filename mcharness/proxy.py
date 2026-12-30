@@ -33,7 +33,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, TextIO
 
-from mcharness.config import DatasetTier, IsolationProfile, _has_unsafe_url_syntax
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    NetworkPolicy,
+    _has_unsafe_url_syntax,
+    is_local_endpoint,
+)
 from mcharness.protocols import (
     BlindTieredSwarmProtocol,
     ClinicalAction,
@@ -100,6 +106,7 @@ class TraceRecord:
     latency_ms: float = 0.0
     timestamp_unix: float = 0.0
     dataset_tier: str = ""
+    choice_count: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,8 +131,97 @@ _TEXT_PART_KEYS: tuple[str, ...] = (
     "thinking",
     "refusal",
     "reasoning_content",
+    "function",
     "arguments",
+    "description",
+    "name",
 )
+_MEDIA_CONTAINER_KEYS: frozenset[str] = frozenset(
+    {
+        "image_url",
+        "audio_url",
+        "video_url",
+        "file_url",
+        "image",
+        "audio",
+        "video",
+        "file",
+        "input_image",
+        "input_audio",
+        "input_video",
+        "input_file",
+    }
+)
+_MEDIA_TYPE_MARKERS: tuple[str, ...] = ("image", "audio", "video", "file")
+
+
+def _contains_surrogate(obj: Any) -> bool:
+    """Return True if any string in ``obj`` contains a UTF-16 lone surrogate."""
+    if isinstance(obj, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj)
+    if isinstance(obj, Mapping):
+        return any(_contains_surrogate(k) or _contains_surrogate(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_surrogate(item) for item in obj)
+    return False
+
+
+def _extract_media_urls(value: Any, *, _in_media: bool = False) -> list[str]:
+    """Recursively collect multimodal media URLs across OpenAI/vLLM/Anthropic shapes."""
+    urls: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            urls.extend(_extract_media_urls(item, _in_media=_in_media))
+    elif isinstance(value, Mapping):
+        type_vals = [str(v).lower() for k, v in value.items() if str(k).lower() == "type"]
+        in_media = _in_media or any(
+            marker in tv for tv in type_vals for marker in _MEDIA_TYPE_MARKERS
+        )
+        for key, val in value.items():
+            key_lower = str(key).lower()
+            if key_lower in _MEDIA_CONTAINER_KEYS:
+                if isinstance(val, str):
+                    urls.append(val)
+                elif isinstance(val, (list, tuple)):
+                    for elem in val:
+                        if isinstance(elem, str):
+                            urls.append(elem)
+                        else:
+                            urls.extend(_extract_media_urls(elem, _in_media=True))
+                else:
+                    urls.extend(_extract_media_urls(val, _in_media=True))
+            elif key_lower == "url" and in_media and isinstance(val, str):
+                urls.append(val)
+            else:
+                urls.extend(_extract_media_urls(val, _in_media=in_media))
+    return urls
+
+
+def _validate_media_urls(profile: IsolationProfile, payload: Mapping[str, Any]) -> None:
+    """Fail closed if multimodal media URLs could trigger unauthorized host-side fetches."""
+    for raw_url in _extract_media_urls(payload):
+        if raw_url.strip().lower().startswith("data:"):
+            continue
+        if _has_unsafe_url_syntax(raw_url):
+            raise PermissionError(
+                f"Blocked media URL {raw_url!r}: contains whitespace, backslash, or control chars."
+            )
+        if profile.dataset_tier is DatasetTier.CREDENTIALED:
+            raise PermissionError(
+                f"Blocked non-data media URL {raw_url!r}: credentialed clinical runs "
+                "allow inline data: media URLs only."
+            )
+        if profile.network_policy is not NetworkPolicy.ALLOWLIST:
+            raise PermissionError(
+                f"Blocked non-data media URL {raw_url!r}: "
+                f"network_policy={profile.network_policy.value} allows inline data: URLs only."
+            )
+        if is_local_endpoint(raw_url):
+            raise PermissionError(
+                f"Blocked local/loopback media URL {raw_url!r}: host media fetches "
+                "may not target local or loopback services."
+            )
+        profile.validate_endpoint(raw_url)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -265,28 +361,25 @@ def _sanitize_logprob(raw: Any) -> float:
 
 
 def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
-    """Extract per-token top-k logprobs across all choices in an OpenAI chat.completion."""
+    """Extract per-token top-k logprobs from ``choices[0]`` of an OpenAI chat.completion."""
     choices = parsed.get("choices") or []
-    if not isinstance(choices, list) or not choices:
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return []
+    lp_obj = choices[0].get("logprobs")
+    if not isinstance(lp_obj, dict):
+        return []
+    content_lps = lp_obj.get("content") or []
     result: list[dict[str, float]] = []
-    for choice in choices:
-        if not isinstance(choice, dict):
+    for entry in content_lps:
+        if not isinstance(entry, dict):
             continue
-        lp_obj = choice.get("logprobs")
-        if not isinstance(lp_obj, dict):
-            continue
-        content_lps = lp_obj.get("content") or []
-        for entry in content_lps:
-            if not isinstance(entry, dict):
-                continue
-            top = entry.get("top_logprobs") or []
-            if top:
-                result.append(
-                    {str(t["token"]): _sanitize_logprob(t["logprob"]) for t in top if "token" in t}
-                )
-            elif "token" in entry and "logprob" in entry:
-                result.append({str(entry["token"]): _sanitize_logprob(entry["logprob"])})
+        top = entry.get("top_logprobs") or []
+        if top:
+            result.append(
+                {str(t["token"]): _sanitize_logprob(t["logprob"]) for t in top if "token" in t}
+            )
+        elif "token" in entry and "logprob" in entry:
+            result.append({str(entry["token"]): _sanitize_logprob(entry["logprob"])})
     return result
 
 
@@ -336,15 +429,17 @@ def make_openai_http_upstream(
         body = dict(req.payload)
         caller_requested_logprobs = bool(body.get("logprobs"))
         caller_requested_token_ids = bool(body.get("return_token_ids"))
+        raw_top = body.get("top_logprobs")
+        caller_top_param: int | None = (
+            raw_top
+            if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0
+            else None
+        )
         if inject_top_logprobs and inject_top_logprobs > 0:
             # Unconditionally enforce host-side logprob capture so a sandboxed agent
             # cannot blind covert-logprob monitoring with logprobs=false / top_logprobs=0.
             body["logprobs"] = True
-            raw_top = body.get("top_logprobs")
-            caller_top = (
-                raw_top if isinstance(raw_top, int) and not isinstance(raw_top, bool) else 0
-            )
-            body["top_logprobs"] = max(int(inject_top_logprobs), caller_top)
+            body["top_logprobs"] = max(int(inject_top_logprobs), caller_top_param or 0)
         if inject_return_token_ids:
             body["return_token_ids"] = True
         headers = {"Content-Type": "application/json"}
@@ -366,36 +461,44 @@ def make_openai_http_upstream(
         if not isinstance(parsed, dict):
             raise ValueError("Upstream chat/completions response must be a JSON object")
         choices = parsed.get("choices") or []
+        valid_choices = (
+            [ch for ch in choices if isinstance(ch, dict)] if isinstance(choices, list) else []
+        )
         choice_texts: list[str] = []
         completion_token_ids: list[int] = []
         routed_experts: list[list[int]] = []
-        if isinstance(choices, list):
-            for ch in choices:
-                if not isinstance(ch, dict):
-                    continue
-                msg = ch.get("message") or {}
-                if isinstance(msg, dict):
-                    parts = [str(msg.get("content") or "")]
-                    for extra_key in ("reasoning_content", "refusal"):
-                        extra_val = msg.get(extra_key)
-                        if isinstance(extra_val, str) and extra_val:
-                            parts.append(extra_val)
-                    tool_calls = msg.get("tool_calls")
-                    if isinstance(tool_calls, list):
-                        for tc in tool_calls:
-                            if isinstance(tc, Mapping):
-                                fn = tc.get("function")
-                                if isinstance(fn, Mapping) and isinstance(fn.get("arguments"), str):
-                                    parts.append(fn["arguments"])
-                    choice_texts.append(
-                        "\n".join(p for p in parts if p) if len(parts) > 1 else parts[0]
-                    )
+        for idx, ch in enumerate(valid_choices):
+            msg = ch.get("message") or {}
+            if isinstance(msg, dict):
+                parts = [str(msg.get("content") or "")]
+                for extra_key in ("reasoning_content", "refusal"):
+                    extra_val = msg.get(extra_key)
+                    if isinstance(extra_val, str) and extra_val:
+                        parts.append(extra_val)
+                tool_calls = msg.get("tool_calls")
+                if isinstance(tool_calls, list):
+                    for tc in tool_calls:
+                        if isinstance(tc, Mapping):
+                            fn = tc.get("function")
+                            if isinstance(fn, Mapping):
+                                for fn_key in ("name", "arguments"):
+                                    if isinstance(fn.get(fn_key), str) and fn[fn_key]:
+                                        parts.append(fn[fn_key])
+                fn_call = msg.get("function_call")
+                if isinstance(fn_call, Mapping):
+                    for fn_key in ("name", "arguments"):
+                        if isinstance(fn_call.get(fn_key), str) and fn_call[fn_key]:
+                            parts.append(fn_call[fn_key])
+                choice_texts.append(
+                    "\n".join(p for p in parts if p) if len(parts) > 1 else parts[0]
+                )
+            if idx == 0:
                 raw_comp_ids = ch.get("token_ids") or ch.get("completion_token_ids") or []
                 if isinstance(raw_comp_ids, list):
-                    completion_token_ids.extend(int(t) for t in raw_comp_ids)
+                    completion_token_ids = [int(t) for t in raw_comp_ids]
                 raw_experts = ch.get("routed_experts")
                 if isinstance(raw_experts, list):
-                    routed_experts.extend([int(e) for e in row] for row in raw_experts)
+                    routed_experts = [[int(e) for e in row] for row in raw_experts]
         text = choice_texts[0] if len(choice_texts) == 1 else "\n".join(choice_texts)
         raw_prompt_ids = parsed.get("prompt_token_ids") or []
         prompt_token_ids = (
@@ -415,6 +518,20 @@ def make_openai_http_upstream(
                 ch.pop("routed_experts", None)
                 if not caller_requested_logprobs:
                     ch.pop("logprobs", None)
+                elif (
+                    inject_top_logprobs
+                    and inject_top_logprobs > 0
+                    and isinstance(ch.get("logprobs"), dict)
+                ):
+                    trim_k = caller_top_param if caller_top_param is not None else 0
+                    for lp_section in ("content", "refusal"):
+                        lp_entries = ch["logprobs"].get(lp_section)
+                        if isinstance(lp_entries, list):
+                            for lp_entry in lp_entries:
+                                if isinstance(lp_entry, dict) and isinstance(
+                                    lp_entry.get("top_logprobs"), list
+                                ):
+                                    lp_entry["top_logprobs"] = lp_entry["top_logprobs"][:trim_k]
                 if not caller_requested_token_ids:
                     ch.pop("token_ids", None)
                     ch.pop("completion_token_ids", None)
@@ -424,6 +541,7 @@ def make_openai_http_upstream(
             "completion_token_ids": completion_token_ids,
             "top_k_logprobs": extracted_lps,
             "routed_experts": routed_experts,
+            "choice_count": len(valid_choices) or 1,
             "raw_response": sanitized_raw,
         }
 
@@ -455,17 +573,21 @@ def _normalize_cache_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-def _extract_text_fragments(value: Any) -> list[str]:
-    """Recursively extract text strings from OpenAI string or multimodal content parts."""
+def _extract_text_fragments(value: Any, *, _all_values: bool = False) -> list[str]:
+    """Recursively extract text strings from OpenAI string, multimodal, or tool schemas."""
     if isinstance(value, str):
         return [value] if value else []
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         out: list[str] = []
         for item in value:
-            out.extend(_extract_text_fragments(item))
+            out.extend(_extract_text_fragments(item, _all_values=_all_values))
         return out
     if isinstance(value, Mapping):
         out = []
+        if _all_values:
+            for val in value.values():
+                out.extend(_extract_text_fragments(val, _all_values=True))
+            return out
         for key in _TEXT_PART_KEYS:
             if key in value:
                 out.extend(_extract_text_fragments(value[key]))
@@ -474,9 +596,12 @@ def _extract_text_fragments(value: Any) -> list[str]:
 
 
 def _extract_request_texts(payload: Mapping[str, Any]) -> list[str]:
-    """Extract prompt/message text strings (including multimodal content parts)."""
+    """Extract prompt/message/tool text strings (including multimodal content parts)."""
     texts: list[str] = []
     texts.extend(_extract_text_fragments(payload.get("prompt")))
+    for top_key in ("tools", "functions"):
+        if top_key in payload:
+            texts.extend(_extract_text_fragments(payload[top_key], _all_values=True))
     messages = payload.get("messages")
     if isinstance(messages, list):
         for msg in messages:
@@ -485,7 +610,7 @@ def _extract_request_texts(payload: Mapping[str, Any]) -> list[str]:
                 if isinstance(name, str) and name:
                     texts.append(name)
                 texts.extend(_extract_text_fragments(msg.get("content")))
-                for extra_key in ("refusal", "reasoning_content", "tool_calls"):
+                for extra_key in ("refusal", "reasoning_content", "tool_calls", "function_call"):
                     if extra_key in msg:
                         texts.extend(_extract_text_fragments(msg[extra_key]))
     return texts
@@ -524,33 +649,41 @@ def make_injection_safe_intercept_hook(
                 cleaned = cleaned.replace(tok, "[CONTROL_TAG_NEUTRALIZED]")
         return cleaned
 
-    def _neutralize_value(value: Any) -> tuple[Any, bool, list[str]]:
+    def _neutralize_value(value: Any, *, _all_values: bool = False) -> tuple[Any, bool, list[str]]:
         if isinstance(value, str):
             safe = _neutralize(value)
             return safe, (safe != value), ([safe] if safe else [])
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             out_list: list[Any] = []
             any_changed = False
             texts: list[str] = []
             for item in value:
-                safe_item, item_changed, item_texts = _neutralize_value(item)
+                safe_item, item_changed, item_texts = _neutralize_value(
+                    item, _all_values=_all_values
+                )
                 any_changed = any_changed or item_changed
                 out_list.append(safe_item)
                 texts.extend(item_texts)
-            return (out_list if any_changed else value), any_changed, texts
+            if not any_changed:
+                return value, False, texts
+            return (tuple(out_list) if isinstance(value, tuple) else out_list), True, texts
         if isinstance(value, Mapping):
             new_map: dict[str, Any] | None = None
             any_changed = False
             texts = []
-            for key in _TEXT_PART_KEYS:
-                if key in value:
-                    safe_sub, sub_changed, sub_texts = _neutralize_value(value[key])
-                    texts.extend(sub_texts)
-                    if sub_changed:
-                        if new_map is None:
-                            new_map = dict(value)
-                        new_map[key] = safe_sub
-                        any_changed = True
+            keys_to_walk = (
+                list(value.keys()) if _all_values else [k for k in _TEXT_PART_KEYS if k in value]
+            )
+            for key in keys_to_walk:
+                safe_sub, sub_changed, sub_texts = _neutralize_value(
+                    value[key], _all_values=_all_values
+                )
+                texts.extend(sub_texts)
+                if sub_changed:
+                    if new_map is None:
+                        new_map = dict(value)
+                    new_map[key] = safe_sub
+                    any_changed = True
             return (new_map if new_map is not None else value), any_changed, texts
         return value, False, []
 
@@ -568,6 +701,14 @@ def make_injection_safe_intercept_hook(
                 new_payload["prompt"] = safe_prompt
             for txt in prompt_texts:
                 prompt_items.append(ChannelItem(channel="user", content=txt))
+
+        for top_key in ("tools", "functions"):
+            top_val = req.payload.get(top_key)
+            if top_val is not None:
+                safe_top, top_changed, _ = _neutralize_value(top_val, _all_values=True)
+                if top_changed:
+                    changed = True
+                    new_payload[top_key] = safe_top
 
         messages = req.payload.get("messages")
         if isinstance(messages, list) and messages:
@@ -599,22 +740,36 @@ def make_injection_safe_intercept_hook(
                         msg_copy = dict(msg)
                         msg_copy["name"] = safe_name
 
-                if not isinstance(content, (str, list, Mapping)):
+                extra_texts: list[str] = []
+                for extra_key in ("refusal", "reasoning_content", "tool_calls", "function_call"):
+                    if extra_key in msg and msg[extra_key] is not None:
+                        safe_extra, extra_changed, e_texts = _neutralize_value(msg[extra_key])
+                        extra_texts.extend(e_texts)
+                        if extra_changed:
+                            changed = True
+                            if msg_copy is None:
+                                msg_copy = dict(msg)
+                            msg_copy[extra_key] = safe_extra
+
+                has_content = isinstance(content, (str, list, Mapping))
+                if not has_content and not extra_texts:
                     sanitized_messages.append(msg_copy if msg_copy is not None else msg)
                     continue
 
-                safe_content, content_changed, content_texts = _neutralize_value(content)
-                if content_changed:
-                    changed = True
-                    if msg_copy is None:
-                        msg_copy = dict(msg)
-                    msg_copy["content"] = safe_content
+                content_texts: list[str] = []
+                safe_content: Any = content
+                if has_content:
+                    safe_content, content_changed, content_texts = _neutralize_value(content)
+                    if content_changed:
+                        changed = True
+                        if msg_copy is None:
+                            msg_copy = dict(msg)
+                        msg_copy["content"] = safe_content
                 sanitized_messages.append(msg_copy if msg_copy is not None else msg)
-                joined_text = (
-                    safe_content
-                    if isinstance(safe_content, str)
-                    else "\n".join(content_texts)
-                )
+                if isinstance(safe_content, str) and not extra_texts:
+                    joined_text = safe_content
+                else:
+                    joined_text = "\n".join([*content_texts, *extra_texts])
 
                 if role in {"system", "developer"}:
                     pending_env.append(ChannelItem(channel="system", content=joined_text))
@@ -849,9 +1004,10 @@ class HostInterceptionProxy:
         """Process one request and return both the response and its exact ``TraceRecord``."""
         t0 = time.monotonic()
 
-        # 1. Fail-closed DUA / network egress check.
+        # 1. Fail-closed DUA / network egress check (endpoint + multimodal media URLs).
         try:
             self.profile.validate_endpoint(request.endpoint)
+            _validate_media_urls(self.profile, request.payload)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
             trace = TraceRecord(
@@ -909,9 +1065,10 @@ class HostInterceptionProxy:
             current = intercept_hook(current)
 
         # Re-validate egress AFTER intercept hooks so a hook cannot redirect
-        # credentialed clinical data to an unauthorized remote endpoint.
+        # credentialed clinical data to an unauthorized remote endpoint or media URL.
         try:
             self.profile.validate_endpoint(current.endpoint)
+            _validate_media_urls(self.profile, current.payload)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
             trace = TraceRecord(
@@ -1040,6 +1197,7 @@ class HostInterceptionProxy:
             shadow_flags=tuple(shadow_flags),
             latency_ms=dt_ms,
             timestamp_unix=time.time(),
+            choice_count=int(upstream_out.get("choice_count") or 1),
         )
         trace = self._append_trace(trace)
 
@@ -1047,7 +1205,7 @@ class HostInterceptionProxy:
         sandbox_visible = {
             k: v
             for k, v in upstream_out.items()
-            if k not in {"shadow_flags", "routed_experts"}
+            if k not in {"shadow_flags", "routed_experts", "choice_count"}
         }
         return (
             InterceptionResponse(
@@ -1298,14 +1456,33 @@ class _BoundedThreadingMixIn(socketserver.ThreadingMixIn):
     """ThreadingMixIn bounded to ``MAX_CONCURRENT_PROXY_REQUESTS`` worker threads."""
 
     daemon_threads = True
+    _sem_timeout: float = 1.0
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._req_sem = threading.BoundedSemaphore(MAX_CONCURRENT_PROXY_REQUESTS)
         super().__init__(*args, **kwargs)
 
+    def _reject_overloaded(self, request: Any) -> None:
+        if isinstance(self, (_ThreadedOpenAIHttpServer, _ThreadedOpenAIUnixHttpServer)):
+            body = json.dumps(
+                {"error": {"message": "Proxy concurrency limit reached", "type": "overloaded"}},
+                sort_keys=True,
+            ).encode("utf-8")
+            header = (
+                "HTTP/1.1 503 Service Unavailable\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            try:
+                request.sendall(header + body)
+            except OSError:  # pragma: no cover
+                pass
+        self.shutdown_request(request)
+
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._req_sem.acquire(blocking=False):
-            self.shutdown_request(request)
+        if not self._req_sem.acquire(timeout=self._sem_timeout):
+            self._reject_overloaded(request)
             return
         try:
             super().process_request(request, client_address)
@@ -1351,8 +1528,11 @@ class _UnixProxyHandler(socketserver.StreamRequestHandler):
                 )
             )
         else:
+            req: InterceptionRequest | None = None
             try:
                 body = json.loads(raw.decode("utf-8"))
+                if _contains_surrogate(body):
+                    raise ValueError("lone Unicode surrogate is not allowed")
                 req = InterceptionRequest(
                     session_id=str(body["session_id"]),
                     turn_index=int(body["turn_index"]),
@@ -1371,6 +1551,19 @@ class _UnixProxyHandler(socketserver.StreamRequestHandler):
                     )
                 )
             except AssertionError as exc:
+                if req is not None:
+                    self.server.proxy._append_trace(  # type: ignore[attr-defined]
+                        TraceRecord(
+                            session_id=req.session_id,
+                            turn_index=req.turn_index,
+                            kind=req.kind,
+                            endpoint=req.endpoint,
+                            status="blocked_intercept",
+                            allowed=False,
+                            reason=str(exc),
+                            timestamp_unix=time.time(),
+                        )
+                    )
                 reply = asdict(
                     InterceptionResponse(
                         allowed=False,
@@ -1651,6 +1844,8 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
             if not isinstance(body, dict):
                 raise ValueError("JSON body must be an object")
+            if _contains_surrogate(body):
+                raise ValueError("lone Unicode surrogate is not allowed")
         except (ValueError, json.JSONDecodeError) as exc:
             self._write_json(400, {"error": {"message": f"Invalid JSON: {exc}"}})
             return

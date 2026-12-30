@@ -944,7 +944,7 @@ def render_orcd_sbatch(
                 '"${TMPDIR:-/tmp}/vllm_prom_${SLURM_JOB_ID:-$$}.XXXXXX")"'
             ),
             "export PROMETHEUS_MULTIPROC_DIR",
-            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out"',
+            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${WORK_DIR}/cache"',
         ]
     )
 
@@ -962,10 +962,18 @@ def render_orcd_sbatch(
         sbatch_lines.extend(
             [
                 f'CONTAINER_PYTHONPATH="{base_py_path}"',
+                "WORK_OVERLAY_BINDS=()",
                 'if [[ -d "${WORK_DIR}/sif_overlay_py312" ]]; then',
                 '  CONTAINER_PYTHONPATH="${CONTAINER_PYTHONPATH}:/work/sif_overlay_py312"',
+                (
+                    "  WORK_OVERLAY_BINDS+=(--bind "
+                    '"${WORK_DIR}/sif_overlay_py312:/work/sif_overlay_py312:ro")'
+                ),
                 "fi",
             ]
+        )
+        overlay_bind_lines.append(
+            '  ${WORK_OVERLAY_BINDS[@]+"${WORK_OVERLAY_BINDS[@]}"} \\'
         )
 
     if parsed_serve_models:
@@ -1011,10 +1019,23 @@ def render_orcd_sbatch(
             'rm -rf "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
+        overlay_check_arg = f" {shlex.quote(python_overlay)}" if python_overlay else ""
+        host_dir_guard = (
+            '"${MCHARNESS_PYTHON}" -c '
+            "'import os,sys; h=os.path.realpath(sys.argv[1]); "
+            "bad=[os.path.realpath(p) for p in sys.argv[2:] if p]; "
+            'sys.exit(0 if not any(h==m or h.startswith(m.rstrip(os.sep)+os.sep) '
+            "for m in bad) else \"Refusing HOST_PROXY_DIR inside a container-mounted path: \"+h)' "
+            '"${HOST_PROXY_DIR}" "${REPO_DIR}" "${WORK_DIR}" "${WORK_DIR}/sif_overlay_py312" '
+            '"${SHARED_POOL}" "${MCHARNESS_DIR}" "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}"'
+            f"{overlay_check_arg}"
+        )
         sbatch_lines.extend(
             [
-                'HOST_PROXY_DIR="${HOST_PROXY_DIR:-${PWD}/host_proxy}"',
-                'mkdir -p -m 0700 "${HOST_PROXY_DIR}" && chmod 0700 "${HOST_PROXY_DIR}"',
+                (
+                    'HOST_PROXY_DIR="${HOST_PROXY_DIR:-'
+                    '${HOME}/.mcharness_host_proxy/${SLURM_JOB_ID:-$$}}"'
+                ),
                 (
                     'PROXY_SOCK_DIR="$(mktemp -d '
                     '"${TMPDIR:-/tmp}/mcharness_proxy_${SLURM_JOB_ID:-$$}.XXXXXX")"'
@@ -1029,6 +1050,8 @@ def render_orcd_sbatch(
                 'MCHARNESS_PYTHON="${MCHARNESS_PYTHON:-python3}"',
                 f"mcharness_cleanup() {{ {cleanup_body}; }}",
                 "trap mcharness_cleanup EXIT",
+                host_dir_guard,
+                'mkdir -p -m 0700 "${HOST_PROXY_DIR}" && chmod 0700 "${HOST_PROXY_DIR}"',
                 (
                     'PYTHONPATH="${MCHARNESS_DIR}:${PYTHONPATH:-}" '
                     '"${MCHARNESS_PYTHON}" -m mcharness.cli proxy-serve '
@@ -1053,7 +1076,8 @@ def render_orcd_sbatch(
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
                 '  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\',
                 *overlay_bind_lines,
-                '  --bind "${WORK_DIR}:/work:rw" \\',
+                '  --bind "${WORK_DIR}/out:/work/out:rw" \\',
+                '  --bind "${WORK_DIR}/cache:/work/cache:rw" \\',
                 '  --bind "${PROXY_SOCK_DIR}:/run/clinical-api:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
                 '  --env "PYTHONPATH=${CONTAINER_PYTHONPATH}" \\',
@@ -1091,7 +1115,8 @@ def render_orcd_sbatch(
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
                 *extra_binds,
                 *overlay_bind_lines,
-                '  --bind "${WORK_DIR}:/work:rw" \\',
+                '  --bind "${WORK_DIR}/out:/work/out:rw" \\',
+                '  --bind "${WORK_DIR}/cache:/work/cache:rw" \\',
                 '  --bind "${PROMETHEUS_MULTIPROC_DIR}:${PROMETHEUS_MULTIPROC_DIR}:rw" \\',
                 '  --env "PYTHONPATH=${CONTAINER_PYTHONPATH}" \\',
                 '  --env "PROMETHEUS_MULTIPROC_DIR=${PROMETHEUS_MULTIPROC_DIR}" \\',

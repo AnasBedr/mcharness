@@ -7,6 +7,7 @@ Supports MIT ORCD HPC isolation (Apptainer with ``--containall --cleanenv --net
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -208,7 +209,7 @@ def build_sandbox_command(
             argv.append("--unshare-net")
         else:
             argv.append("--share-net")
-        if profile.stealth_scrub_env:
+        if profile.stealth_scrub_env and _bwrap_supports_clearenv():
             argv.append("--clearenv")
             extra_keys = {k for k, _ in extra_env}
             if "PATH" not in extra_keys:
@@ -285,6 +286,30 @@ class SandboxExecResult:
     @property
     def ok(self) -> bool:
         return self.returncode == 0
+
+
+@functools.lru_cache(maxsize=1)
+def _bwrap_supports_clearenv() -> bool:
+    """Return True if the installed ``bwrap`` supports ``--clearenv`` (>= 0.5.0).
+
+    Rocky 8 / RHEL 8 HPC nodes (including MIT ORCD) ship bubblewrap 0.4.0, which
+    predates ``--clearenv``; ``SandboxRunner.run()`` already passes a scrubbed
+    environment dict to ``subprocess.run()``.
+    """
+    bwrap_bin = shutil.which("bwrap")
+    if not bwrap_bin:
+        return False
+    try:
+        out = subprocess.run(
+            [bwrap_bin, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover
+        return False
+    return "--clearenv" in (out.stdout + out.stderr)
 
 
 def backend_available(backend: SandboxBackend) -> bool:
