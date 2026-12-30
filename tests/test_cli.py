@@ -467,16 +467,23 @@ def test_cli_check_export_and_run_arm(
                 "--protocol",
                 "blind-stealth",
                 "--render-safe",
+                "--cache-tag",
+                "q4km",
                 "--check-only",
             ]
         )
         == 0
     )
     proto_cfg = json.loads(capsys.readouterr().out)
-    assert proto_cfg["protocol"] == "blind-stealth" and proto_cfg["render_safe"] is True
+    assert (
+        proto_cfg["protocol"] == "blind-stealth"
+        and proto_cfg["render_safe"] is True
+        and proto_cfg["cache_tag"] == "q4km"
+    )
 
     h7_out = tmp_path / "cli_h7.json"
     h7_trace = tmp_path / "cli_h7_traces.jsonl"
+    h7_cache = tmp_path / "cli_h7_cache.jsonl"
     assert (
         main(
             [
@@ -490,12 +497,36 @@ def test_cli_check_export_and_run_arm(
                 str(h7_out),
                 "--trace-out",
                 str(h7_trace),
+                "--cache",
+                str(h7_cache),
+                "--cache-tag",
+                "build-a",
             ]
         )
         == 0
     )
     h7_doc = json.loads(capsys.readouterr().out)
     assert h7_doc["experiment"] == "h7_explorations_1_and_2"
+    assert h7_doc["cache_misses"] == 8 and h7_doc["cache_hits"] == 0
+    assert (
+        main(
+            [
+                "run-h7",
+                "--source",
+                "synthetic",
+                "--mock",
+                "--cases",
+                "4",
+                "--cache",
+                str(h7_cache),
+                "--cache-tag",
+                "build-b",
+            ]
+        )
+        == 0
+    )
+    h7_doc_b = json.loads(capsys.readouterr().out)
+    assert h7_doc_b["cache_misses"] == 8 and h7_doc_b["cache_hits"] == 0
     assert h7_out.is_file() and h7_trace.is_file()
     assert main(["check-export", str(h7_out)]) == 0
     capsys.readouterr()

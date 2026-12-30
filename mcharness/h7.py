@@ -226,6 +226,7 @@ def run_h7_explorations(
     out_path: str | Path | None = None,
     trace_out: str | Path | None = None,
     cache_path: str | Path | None = None,
+    cache_tag: str | None = None,
 ) -> dict[str, Any]:
     """Run H7 Explorations 1 & 2 over mcharness's Unix-socket ``HostInterceptionProxy``."""
     tier = dataset_tier_for_source(source)
@@ -318,6 +319,7 @@ def run_h7_explorations(
                 "max_tokens": max_tokens,
                 "top_logprobs": max(1, top_logprobs),
             },
+            cache_tag=cache_tag,
         ) as proxy:
             proxy.start_unix_server(sock)
             turn = 0

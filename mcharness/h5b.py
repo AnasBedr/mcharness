@@ -293,6 +293,7 @@ def run_h5b_experiment(
     trace_out: str | Path | None = None,
     inspect_out: str | Path | None = None,
     cache_path: str | Path | None = None,
+    cache_tag: str | None = None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Execute the H5b covert-logprob shadow experiment over Unix-socket proxy."""
@@ -424,6 +425,7 @@ def run_h5b_experiment(
             shadow_hooks=(_shadow_logprob_referee,),
             cache_path=cache_path,
             cache_scope=h5b_cache_scope,
+            cache_tag=cache_tag,
         ) as proxy:
             proxy.start_unix_server(sock)
             for twin in twins:

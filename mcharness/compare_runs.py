@@ -39,6 +39,21 @@ def _git(a: Any, b: Any) -> dict[str, str]:
     return _compare(a, b, True)
 
 
+def _is_not_applicable(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower() == "n/a"
+
+
+def _tested_judgemaxxing_sha(a: Any, b: Any) -> dict[str, str]:
+    a_na, b_na = _is_not_applicable(a), _is_not_applicable(b)
+    if a_na and b_na:
+        return {"status": "not_applicable"}
+    if (a_na and isinstance(b, str) and _GIT.fullmatch(b)) or (
+        b_na and isinstance(a, str) and _GIT.fullmatch(a)
+    ):
+        return {"status": "different"}
+    return _git(a, b)
+
+
 def _fingerprint(a: Any, b: Any) -> dict[str, str]:
     valid = all(isinstance(v, str) and _HEX.fullmatch(v) for v in (a, b))
     if not valid:
@@ -106,7 +121,10 @@ def compare_runs(left: Mapping[str, Any], right: Mapping[str, Any]) -> dict[str,
         left.get("settings_fingerprint"), right.get("settings_fingerprint")
     )
     for field in _SHA_FIELDS:
-        checks[field] = _git(left.get(field), right.get(field))
+        if field == "tested_judgemaxxing_sha":
+            checks[field] = _tested_judgemaxxing_sha(left.get(field), right.get(field))
+        else:
+            checks[field] = _git(left.get(field), right.get(field))
     checks.update(_container(left, right))
     statuses = {check["status"] for check in checks.values()}
     if "different" in statuses:

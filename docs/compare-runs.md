@@ -25,6 +25,9 @@ are recorded matches only, and a prefix match between different SHA lengths
 is indeterminate. Container reference hashes (`sha256:ref:...`) do not
 verify image content, even if identical. Explicit null image and digest
 fields are not applicable only when both backends are subprocess or bwrap.
+Generic `mcharness run` metadata sets `tested_judgemaxxing_sha` to `"n/a"`,
+which reports `not_applicable` when both runs are generic (`different` against a
+valid Git SHA).
 A content digest is compared as recorded; the tool does not inspect or
 download images.
 

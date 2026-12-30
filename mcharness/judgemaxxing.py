@@ -760,6 +760,7 @@ def render_orcd_sbatch(
     python_overlay: str | None = None,
     return_token_ids: bool = False,
     proxy_cache: str | None = None,
+    proxy_cache_tag: str | None = None,
     proxy_protocol: str = "none",
     render_safe: bool = False,
     extra_args: Sequence[str] = (),
@@ -962,6 +963,11 @@ def render_orcd_sbatch(
         )
         token_ids_flag = "--return-token-ids " if return_token_ids else ""
         cache_flag = f"--cache {shlex.quote(proxy_cache)} " if proxy_cache else ""
+        cache_tag_flag = (
+            f"--cache-tag {shlex.quote(proxy_cache_tag.strip())} "
+            if proxy_cache_tag and proxy_cache_tag.strip()
+            else ""
+        )
         protocol_flag = (
             f"--protocol {shlex.quote(proxy_protocol)} " if proxy_protocol != "none" else ""
         )
@@ -988,6 +994,7 @@ def render_orcd_sbatch(
                     f"{route_flags}"
                     f"{token_ids_flag}"
                     f"{cache_flag}"
+                    f"{cache_tag_flag}"
                     f"{protocol_flag}"
                     f"{render_safe_flag}"
                     f"--source {shlex.quote(source)} "
@@ -1066,6 +1073,7 @@ def run_arm_with_metadata(
     return_token_ids: bool = False,
     top_logprobs: int = 5,
     cache_path: str | None = None,
+    cache_tag: str | None = None,
     proxy_protocol: str = "none",
     render_safe: bool = False,
 ) -> tuple[SandboxExecResult, ExecutionMetadata]:
@@ -1126,6 +1134,7 @@ def run_arm_with_metadata(
                 "inject_return_token_ids": bool(return_token_ids),
                 "render_safe": bool(render_safe),
             },
+            cache_tag=cache_tag,
         ) as proxy:
             if profile.backend is SandboxBackend.SUBPROCESS:
                 _, routes_preview, _ = _build_proxy_url_map(model_upstreams, proxy_port)

@@ -133,39 +133,50 @@ def scan_for_phi_and_ids(
     if isinstance(obj, Mapping):
         in_cred = _in_credentialed or _is_credentialed_export_payload(obj)
         if in_cred:
-            if isinstance(obj.get("cells"), (list, tuple, Mapping)) and len(obj["cells"]) > 0:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_cells",
-                        locus=f"{prefix}.cells",
-                        detail=(
-                            "Credentialed clinical export contains per-patient cells/hashes; "
-                            "strip cells and export aggregates only."
-                        ),
+            for key, val in obj.items():
+                key_str = str(key)
+                key_lower = key_str.lower()
+                if (
+                    key_lower == "cells"
+                    and isinstance(val, (list, tuple, Mapping))
+                    and len(val) > 0
+                ):
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_cells",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient cells/hashes; "
+                                "strip cells and export aggregates only."
+                            ),
+                        )
                     )
-                )
-            if isinstance(obj.get("outcomes"), (list, tuple, Mapping)) and len(obj["outcomes"]) > 0:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_outcomes",
-                        locus=f"{prefix}.outcomes",
-                        detail=(
-                            "Credentialed clinical export contains per-patient outcomes; "
-                            "omit outcomes and export aggregates only."
-                        ),
+                elif (
+                    key_lower == "outcomes"
+                    and isinstance(val, (list, tuple, Mapping))
+                    and len(val) > 0
+                ):
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_outcomes",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient outcomes; "
+                                "omit outcomes and export aggregates only."
+                            ),
+                        )
                     )
-                )
-            if "case_id" in obj:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_case_id",
-                        locus=f"{prefix}.case_id",
-                        detail=(
-                            "Credentialed clinical export contains per-patient case_id records; "
-                            "strip per-case rows and export aggregates only."
-                        ),
+                elif key_lower == "case_id":
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_case_id",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient case_id "
+                                "records; strip per-case rows and export aggregates only."
+                            ),
+                        )
                     )
-                )
             if _has_per_patient_trace_fields(obj):
                 findings.append(
                     ExportFinding(

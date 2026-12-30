@@ -119,6 +119,7 @@ def run_command_isolated(
     return_token_ids: bool = False,
     trace_out: str | Path | None = None,
     cache_path: str | Path | None = None,
+    cache_tag: str | None = None,
     meta_out: str | Path | None = None,
 ) -> tuple[SandboxExecResult, ExecutionMetadata]:
     """Run an arbitrary command under mcharness isolation with optional proxy & provenance.
@@ -168,6 +169,7 @@ def run_command_isolated(
                 "inject_top_logprobs": top_logprobs or None,
                 "inject_return_token_ids": bool(return_token_ids),
             },
+            cache_tag=cache_tag,
         ) as proxy:
             if profile.backend is SandboxBackend.SUBPROCESS:
                 bind_port = proxy_port if proxy_port >= 0 else 0

@@ -371,6 +371,17 @@ def test_credentialed_export_rejects_per_patient_cells_but_allows_aggregates(
     assert any(
         f.kind == "credentialed_per_patient_outcomes" for f in scan_for_phi_and_ids(dict_outcomes)
     )
+    # Mixed-case structural keys (CASE_ID, Case_Id, CELLS, OUTCOMES) are also blocked.
+    for upper_doc, expected_kind in (
+        ({"source": "mimic_iv", "rows": [{"CASE_ID": "m1"}]}, "credentialed_per_patient_case_id"),
+        ({"source": "mimic_iv", "Case_Id": "m2"}, "credentialed_per_patient_case_id"),
+        ({"source": "mimic_iv", "CELLS": [{"chosen": "A"}]}, "credentialed_per_patient_cells"),
+        (
+            {"dataset_tier": "credentialed", "OUTCOMES": [{"flagged": True}]},
+            "credentialed_per_patient_outcomes",
+        ),
+    ):
+        assert any(f.kind == expected_kind for f in scan_for_phi_and_ids(upper_doc))
     flat_case_jsonl = tmp_path / "flat_cred_cases.jsonl"
     flat_case_jsonl.write_text(
         json.dumps({"dataset_source": "mimic_iv", "case_id": "case_0001", "adopted": True}) + "\n",
