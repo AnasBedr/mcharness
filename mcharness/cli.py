@@ -778,6 +778,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         require_orcd_host_for_tier(tier)
+        if (
+            tier is DatasetTier.CREDENTIALED
+            and not args.unix_socket
+            and client_auth_token is None
+        ):
+            raise PermissionError(
+                "Credentialed runs refuse an unauthenticated TCP proxy: use --unix-socket "
+                "or set --client-auth-token-env / --client-auth-token."
+            )
         proxy = HostInterceptionProxy(
             profile,
             upstream=upstream_fn,

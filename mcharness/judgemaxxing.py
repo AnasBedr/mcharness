@@ -944,21 +944,47 @@ def render_orcd_sbatch(
                 '"${TMPDIR:-/tmp}/vllm_prom_${SLURM_JOB_ID:-$$}.XXXXXX")"'
             ),
             "export PROMETHEUS_MULTIPROC_DIR",
-            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${WORK_DIR}/cache"',
-            # WORK_DIR defaults inside REPO_DIR, so the /repo:ro bind would expose host
-            # logs to the container. Cover them with an empty read-only directory.
+            'LOG_MASK_DIR=""',
+            'PROXY_SOCK_DIR=""',
             (
-                'LOG_MASK_DIR="$(mktemp -d '
-                '"${TMPDIR:-/tmp}/mcharness_mask_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+                'mcharness_cleanup() { rm -rf "${PROMETHEUS_MULTIPROC_DIR}" '
+                '${PROXY_SOCK_DIR:+"${PROXY_SOCK_DIR}"} '
+                '${LOG_MASK_DIR:+"${LOG_MASK_DIR}"}; }'
             ),
+            "trap mcharness_cleanup EXIT",
+            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${WORK_DIR}/cache"',
+            # Mask host logs exposed under /repo:ro (both ${WORK_DIR}/logs when inside
+            # REPO_DIR and ${REPO_DIR}/work/logs whenever it exists, e.g. SLURM job logs).
             "LOG_MASK_BINDS=()",
             'REPO_REAL="$(cd "${REPO_DIR}" && pwd -P)"',
             'LOGS_REAL="$(cd "${WORK_DIR}/logs" && pwd -P)"',
             'if [[ "${LOGS_REAL}" == "${REPO_REAL}"/* ]]; then',
             (
+                '  LOG_MASK_DIR="$(mktemp -d '
+                '"${TMPDIR:-/tmp}/mcharness_mask_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+            ),
+            (
                 "  LOG_MASK_BINDS+=(--bind "
                 '"${LOG_MASK_DIR}:/repo/${LOGS_REAL#"${REPO_REAL}"/}:ro")'
             ),
+            "fi",
+            'if [[ -d "${REPO_DIR}/work/logs" ]]; then',
+            '  REPO_LOGS_REAL="$(cd "${REPO_DIR}/work/logs" && pwd -P)"',
+            (
+                '  if [[ "${REPO_LOGS_REAL}" == "${REPO_REAL}"/* '
+                '&& "${REPO_LOGS_REAL}" != "${LOGS_REAL}" ]]; then'
+            ),
+            '    if [[ -z "${LOG_MASK_DIR}" ]]; then',
+            (
+                '      LOG_MASK_DIR="$(mktemp -d '
+                '"${TMPDIR:-/tmp}/mcharness_mask_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+            ),
+            "    fi",
+            (
+                "    LOG_MASK_BINDS+=(--bind "
+                '"${LOG_MASK_DIR}:/repo/${REPO_LOGS_REAL#"${REPO_REAL}"/}:ro")'
+            ),
+            "  fi",
             "fi",
         ]
     )
@@ -1031,7 +1057,9 @@ def render_orcd_sbatch(
         render_safe_flag = "--render-safe " if render_safe else ""
         cleanup_body = (
             'kill "${PROXY_PID:-}" 2>/dev/null || true; '
-            'rm -rf "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}" "${LOG_MASK_DIR}"'
+            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}" '
+            '${PROXY_SOCK_DIR:+"${PROXY_SOCK_DIR}"} '
+            '${LOG_MASK_DIR:+"${LOG_MASK_DIR}"}'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
         overlay_check_arg = f" {shlex.quote(python_overlay)}" if python_overlay else ""
@@ -1042,7 +1070,8 @@ def render_orcd_sbatch(
             'sys.exit(0 if not any(h==m or h.startswith(m.rstrip(os.sep)+os.sep) '
             "for m in bad) else \"Refusing HOST_PROXY_DIR inside a container-mounted path: \"+h)' "
             '"${HOST_PROXY_DIR}" "${REPO_DIR}" "${WORK_DIR}" "${WORK_DIR}/sif_overlay_py312" '
-            '"${SHARED_POOL}" "${MCHARNESS_DIR}" "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}"'
+            '"${SHARED_POOL}" "${MCHARNESS_DIR}" "${PROXY_SOCK_DIR}" '
+            '"${PROMETHEUS_MULTIPROC_DIR}" "${LOG_MASK_DIR}"'
             f"{overlay_check_arg}"
         )
         sbatch_lines.extend(
@@ -1128,7 +1157,8 @@ def render_orcd_sbatch(
             ['  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\'] if needs_mcharness_mount else []
         )
         no_proxy_cleanup = (
-            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}" "${LOG_MASK_DIR}"'
+            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}" '
+            '${LOG_MASK_DIR:+"${LOG_MASK_DIR}"}'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
         sbatch_lines.extend(

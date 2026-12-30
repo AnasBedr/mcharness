@@ -41,12 +41,13 @@ class TestTraceSummary(unittest.TestCase):
                     row(status="stopped", allowed=False, latency_ms=3),
                     row(status="blocked_egress", allowed=False, latency_ms=4),
                     row(status="future-status", allowed=True, latency_ms=5),
+                    row(status="blocked_intercept", allowed=False, latency_ms=6),
                     row(kind="tool_call", latency_ms=10000),
                 ]
             )
         )
-        self.assertEqual(report["trace_records"], 9)
-        self.assertEqual(report["model_call_records"], 8)
+        self.assertEqual(report["trace_records"], 10)
+        self.assertEqual(report["model_call_records"], 9)
         self.assertEqual(report["non_model_records"], 1)
         self.assertEqual(
             report["model_status_counts"],
@@ -54,19 +55,20 @@ class TestTraceSummary(unittest.TestCase):
                 "ok": 3,
                 "blocked_egress": 1,
                 "blocked_gate": 1,
+                "blocked_intercept": 1,
                 "stopped": 1,
                 "error": 1,
                 "other": 1,
             },
         )
-        self.assertEqual(report["confirmed_ok_fraction"], 3 / 8)
+        self.assertEqual(report["confirmed_ok_fraction"], 3 / 9)
         self.assertEqual(
             report["model_latency"],
             {
-                "eligible_records": 8,
-                "measured_records": 7,
-                "coverage": 7 / 8,
-                "median_ms": 4,
+                "eligible_records": 9,
+                "measured_records": 8,
+                "coverage": 8 / 9,
+                "median_ms": 4.5,
                 "p95_ms": 30,
             },
         )
@@ -140,6 +142,7 @@ class TestTraceSummary(unittest.TestCase):
             row(allowed="false"),
             row(status="ok", allowed=False),
             row(status="error", allowed=True),
+            row(status="blocked_intercept", allowed=True),
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 summarize_traces([bad])

@@ -1149,6 +1149,25 @@ def test_credentialed_tcp_proxy_requires_client_token(tmp_path: Path) -> None:
         )
 
 
+def test_cli_proxy_serve_refuses_credentialed_tcp_before_reading_cache(
+    tmp_path: Path, orcd_host: Path
+) -> None:
+    bad_cache = tmp_path / "corrupt_cache.jsonl"
+    bad_cache.write_text("{not valid json\n", encoding="utf-8")
+    with pytest.raises(PermissionError, match="unauthenticated TCP proxy"):
+        cli_main(
+            [
+                "proxy-serve",
+                "--source",
+                "mimic_iv",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--cache",
+                str(bad_cache),
+            ]
+        )
+
+
 def test_sbatch_injection_host_isolation_and_runner_inspect_guards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, orcd_host: Path
 ) -> None:
@@ -1262,8 +1281,9 @@ def test_sbatch_injection_host_isolation_and_runner_inspect_guards(
     assert str(fake_home / ".mcharness_host_proxy" / "4242") not in recorded_args
     assert (fake_home / ".mcharness_host_proxy" / "4242").is_dir()
 
-    # On ORCD, traces default to the user's pool rather than $HOME; a WORK_DIR outside
-    # REPO_DIR needs no log mask.
+    # On ORCD, traces default to the user's pool rather than $HOME. Even with an external
+    # WORK_DIR, ${REPO_DIR}/work/logs is still masked whenever it exists (SLURM writes
+    # #SBATCH --output=work/logs/... relative to REPO_DIR).
     pool_home = tmp_path / "pool_home"
     (pool_home / "orcd" / "pool").mkdir(parents=True)
     pool_run = subprocess.run(
@@ -1279,6 +1299,25 @@ def test_sbatch_injection_host_isolation_and_runner_inspect_guards(
     assert "~/orcd/pool not found" not in pool_run.stderr
     assert (pool_home / "orcd" / "pool" / ".mcharness_host_proxy" / "4242").is_dir()
     assert not (pool_home / ".mcharness_host_proxy").exists()
+    ext_args = bind_log.read_text(encoding="utf-8").splitlines()
+    ext_masks = [a for a in ext_args if a.endswith(":/repo/work/logs:ro")]
+    assert len(ext_masks) == 1
+    assert "mcharness_mask_4242." in ext_masks[0]
+    assert not Path(ext_masks[0].split(":", 1)[0]).exists()
+
+    # When WORK_DIR is external and REPO_DIR/work/logs does not exist, no log mask is created.
+    clean_repo = tmp_path / "clean_repo"
+    clean_repo.mkdir()
+    clean_run = subprocess.run(
+        ["bash", str(sbatch_file)],
+        cwd=clean_repo,
+        env={**base_env, "HOME": str(pool_home), "WORK_DIR": str(tmp_path / "ext_work2")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert clean_run.returncode == 0, clean_run.stderr
     assert "mcharness_mask_" not in bind_log.read_text(encoding="utf-8")
 
     for bad_host_dir in (fake_repo / "host_proxy", fake_repo / "work" / "host_proxy"):
