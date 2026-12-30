@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mcharness"
 version = "0.1.0"
-description = "MIT Critical Data Harness: deep benchmark isolation, host-side interception, and reproducible configuration for clinical AI oversight."
+description = "MIT Critical Data Harness: general-purpose deep benchmark isolation, host-side interception, and reproducible configuration for LLM and clinical AI evaluation."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

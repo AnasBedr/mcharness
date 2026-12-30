@@ -41,6 +41,7 @@ from mcharness.provenance import (
     scan_export_file,
 )
 from mcharness.proxy import HostInterceptionProxy, make_openai_http_upstream
+from mcharness.runner import run_command_isolated
 from mcharness.sandbox import backend_available, build_sandbox_command, run_isolation_probe
 
 
@@ -128,6 +129,43 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_sbatch.add_argument("--out", default=None)
 
+    p_gen = sub.add_parser(
+        "run",
+        help="Run any command under mcharness isolation (project-agnostic, pass '-- <cmd...>').",
+    )
+    p_gen.add_argument("--name", default="mcharness-run", help="Run identifier for provenance.")
+    p_gen.add_argument(
+        "--tier",
+        default=DatasetTier.SYNTHETIC.value,
+        choices=[t.value for t in DatasetTier],
+        help="Dataset sensitivity tier controlling egress and host checks.",
+    )
+    p_gen.add_argument(
+        "--backend",
+        default=None,
+        choices=[b.value for b in SandboxBackend],
+    )
+    p_gen.add_argument("--hardware", default=None, choices=sorted(HARDWARE_FLEET))
+    p_gen.add_argument(
+        "--image", default=None, help="Container image path/tag if using containers."
+    )
+    p_gen.add_argument("--workdir", default=None)
+    p_gen.add_argument("--timeout", type=int, default=300)
+    p_gen.add_argument("--allow-remote-api", action="store_true")
+    p_gen.add_argument("--allowed-host", action="append", default=[])
+    p_gen.add_argument(
+        "--with-proxy",
+        action="store_true",
+        help="Attach HostInterceptionProxy (exposes LOCAL_API_BASE_URL and replaces {proxy_url}).",
+    )
+    p_gen.add_argument("--upstream", default=None, help="Upstream OpenAI-compatible URL for proxy.")
+    p_gen.add_argument("--proxy-port", type=int, default=18080)
+    p_gen.add_argument("--top-logprobs", type=int, default=5)
+    p_gen.add_argument("--return-token-ids", action="store_true")
+    p_gen.add_argument("--trace-out", default=None)
+    p_gen.add_argument("--cache", default=None)
+    p_gen.add_argument("--meta-out", default=None)
+
     p_run = sub.add_parser("run-arm", help="Run a judgemaxxing arm under mcharness isolation.")
     p_run.add_argument("arm_id", choices=sorted(JUDGEMAXXING_ARMS))
     p_run.add_argument("--source", default="synthetic")
@@ -214,7 +252,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Additional named upstream route as NAME=URL (served at /u/NAME/v1/...).",
     )
-    p_proxy.add_argument("--source", default="eicu", help="Dataset source for DUA tier checks.")
+    p_proxy.add_argument(
+        "--source",
+        default=None,
+        help="Dataset source for DUA tier checks (default: eicu when --tier is omitted).",
+    )
+    p_proxy.add_argument(
+        "--tier",
+        default=None,
+        choices=[t.value for t in DatasetTier],
+        help="Explicit dataset tier for non-judgemaxxing projects (cannot conflict with --source).",
+    )
     p_proxy.add_argument("--host", default="127.0.0.1", help="Loopback bind host.")
     p_proxy.add_argument("--port", type=int, default=18080, help="Loopback bind port.")
     p_proxy.add_argument(
@@ -444,6 +492,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(script)
         return 0
 
+    if args.command == "run":
+        result, _ = run_command_isolated(
+            passthrough,
+            name=args.name,
+            tier=DatasetTier(args.tier),
+            backend=SandboxBackend(args.backend) if args.backend else None,
+            hardware=args.hardware,
+            container_image=args.image,
+            workdir=args.workdir,
+            timeout=args.timeout,
+            allow_remote_api=args.allow_remote_api,
+            allowed_hosts=tuple(args.allowed_host),
+            with_proxy=args.with_proxy,
+            upstream_url=args.upstream,
+            proxy_port=args.proxy_port,
+            top_logprobs=args.top_logprobs,
+            return_token_ids=args.return_token_ids,
+            trace_out=args.trace_out,
+            cache_path=args.cache,
+            meta_out=args.meta_out,
+        )
+        if result.stdout:
+            sys.stdout.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        return result.returncode
+
     if args.command == "run-arm":
         result, _ = run_arm_with_metadata(
             args.arm_id,
@@ -493,10 +568,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "proxy-serve":
-        tier = dataset_tier_for_source(args.source)
+        if args.source is not None and args.tier is not None:
+            source_tier = dataset_tier_for_source(args.source)
+            explicit_tier = DatasetTier(args.tier)
+            if explicit_tier is not source_tier:
+                raise ValueError(
+                    f"Conflicting --source {args.source!r} ({source_tier.value}) and "
+                    f"--tier {explicit_tier.value!r}: pass only one or matching values."
+                )
+            tier = source_tier
+            profile_name = f"proxy-{args.source}"
+        elif args.tier is not None:
+            tier = DatasetTier(args.tier)
+            profile_name = f"proxy-{tier.value}"
+        else:
+            effective_source = args.source or "eicu"
+            tier = dataset_tier_for_source(effective_source)
+            profile_name = f"proxy-{effective_source}"
         policy = NetworkPolicy.ALLOWLIST if args.allow_remote_api else NetworkPolicy.DENY_ALL
         profile = IsolationProfile(
-            name=f"proxy-{args.source}",
+            name=profile_name,
             dataset_tier=tier,
             backend=SandboxBackend.SUBPROCESS,
             network_policy=policy,
