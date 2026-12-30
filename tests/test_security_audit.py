@@ -1222,9 +1222,38 @@ def test_sbatch_injection_host_isolation_and_runner_inspect_guards(
     assert "/work/out:rw" in recorded_args
     assert "/work/cache:rw" in recorded_args
     assert "/work:rw" not in recorded_args
-    assert "/work/logs" not in recorded_args
+    assert ":/work/logs" not in recorded_args
+    # Host logs under REPO_DIR/work are hidden from the /repo:ro bind by an empty mask.
+    arg_lines = recorded_args.splitlines()
+    mask_binds = [a for a in arg_lines if a.endswith(":/repo/work/logs:ro")]
+    assert len(mask_binds) == 1
+    assert "mcharness_mask_4242." in mask_binds[0]
+    assert arg_lines.index(mask_binds[0]) > next(
+        i for i, a in enumerate(arg_lines) if a.endswith(":/repo:ro")
+    )
+    assert not Path(mask_binds[0].split(":", 1)[0]).exists()  # removed by the EXIT trap
+    assert "~/orcd/pool not found" in ok_run.stderr
     assert str(fake_home / ".mcharness_host_proxy" / "4242") not in recorded_args
     assert (fake_home / ".mcharness_host_proxy" / "4242").is_dir()
+
+    # On ORCD, traces default to the user's pool rather than $HOME; a WORK_DIR outside
+    # REPO_DIR needs no log mask.
+    pool_home = tmp_path / "pool_home"
+    (pool_home / "orcd" / "pool").mkdir(parents=True)
+    pool_run = subprocess.run(
+        ["bash", str(sbatch_file)],
+        cwd=fake_repo,
+        env={**base_env, "HOME": str(pool_home), "WORK_DIR": str(tmp_path / "ext_work")},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert pool_run.returncode == 0, pool_run.stderr
+    assert "~/orcd/pool not found" not in pool_run.stderr
+    assert (pool_home / "orcd" / "pool" / ".mcharness_host_proxy" / "4242").is_dir()
+    assert not (pool_home / ".mcharness_host_proxy").exists()
+    assert "mcharness_mask_" not in bind_log.read_text(encoding="utf-8")
 
     for bad_host_dir in (fake_repo / "host_proxy", fake_repo / "work" / "host_proxy"):
         bad_run = subprocess.run(

@@ -945,6 +945,21 @@ def render_orcd_sbatch(
             ),
             "export PROMETHEUS_MULTIPROC_DIR",
             'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${WORK_DIR}/cache"',
+            # WORK_DIR defaults inside REPO_DIR, so the /repo:ro bind would expose host
+            # logs to the container. Cover them with an empty read-only directory.
+            (
+                'LOG_MASK_DIR="$(mktemp -d '
+                '"${TMPDIR:-/tmp}/mcharness_mask_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+            ),
+            "LOG_MASK_BINDS=()",
+            'REPO_REAL="$(cd "${REPO_DIR}" && pwd -P)"',
+            'LOGS_REAL="$(cd "${WORK_DIR}/logs" && pwd -P)"',
+            'if [[ "${LOGS_REAL}" == "${REPO_REAL}"/* ]]; then',
+            (
+                "  LOG_MASK_BINDS+=(--bind "
+                '"${LOG_MASK_DIR}:/repo/${LOGS_REAL#"${REPO_REAL}"/}:ro")'
+            ),
+            "fi",
         ]
     )
 
@@ -1016,7 +1031,7 @@ def render_orcd_sbatch(
         render_safe_flag = "--render-safe " if render_safe else ""
         cleanup_body = (
             'kill "${PROXY_PID:-}" 2>/dev/null || true; '
-            'rm -rf "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}"'
+            'rm -rf "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}" "${LOG_MASK_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
         overlay_check_arg = f" {shlex.quote(python_overlay)}" if python_overlay else ""
@@ -1032,10 +1047,20 @@ def render_orcd_sbatch(
         )
         sbatch_lines.extend(
             [
+                'if [[ -z "${HOST_PROXY_DIR:-}" ]]; then',
+                '  if [[ -d "${HOME}/orcd/pool" ]]; then',
                 (
-                    'HOST_PROXY_DIR="${HOST_PROXY_DIR:-'
-                    '${HOME}/.mcharness_host_proxy/${SLURM_JOB_ID:-$$}}"'
+                    '    HOST_PROXY_DIR="${HOME}/orcd/pool/'
+                    '.mcharness_host_proxy/${SLURM_JOB_ID:-$$}"'
                 ),
+                "  else",
+                '    HOST_PROXY_DIR="${HOME}/.mcharness_host_proxy/${SLURM_JOB_ID:-$$}"',
+                (
+                    '    echo "WARNING: ~/orcd/pool not found; writing host proxy traces to '
+                    '${HOST_PROXY_DIR}. Set HOST_PROXY_DIR to override." >&2'
+                ),
+                "  fi",
+                "fi",
                 (
                     'PROXY_SOCK_DIR="$(mktemp -d '
                     '"${TMPDIR:-/tmp}/mcharness_proxy_${SLURM_JOB_ID:-$$}.XXXXXX")"'
@@ -1074,6 +1099,7 @@ def render_orcd_sbatch(
                 f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
+                '  ${LOG_MASK_BINDS[@]+"${LOG_MASK_BINDS[@]}"} \\',
                 '  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\',
                 *overlay_bind_lines,
                 '  --bind "${WORK_DIR}/out:/work/out:rw" \\',
@@ -1102,7 +1128,7 @@ def render_orcd_sbatch(
             ['  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\'] if needs_mcharness_mount else []
         )
         no_proxy_cleanup = (
-            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}"'
+            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}" "${LOG_MASK_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
         sbatch_lines.extend(
@@ -1113,6 +1139,7 @@ def render_orcd_sbatch(
                 f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
                 '  --bind "${REPO_DIR}:/repo:ro" \\',
+                '  ${LOG_MASK_BINDS[@]+"${LOG_MASK_BINDS[@]}"} \\',
                 *extra_binds,
                 *overlay_bind_lines,
                 '  --bind "${WORK_DIR}/out:/work/out:rw" \\',
