@@ -24,6 +24,8 @@ See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster 
 
 ## Quick Start (Any Project)
 
+See the [end-to-end guide](docs/end-to-end-guide.md) for a complete, step-by-step evaluation workflow.
+
 ```bash
 git clone https://github.com/criticaldata/mcharness.git
 cd mcharness
