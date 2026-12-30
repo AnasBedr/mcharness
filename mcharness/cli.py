@@ -351,7 +351,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument(
         "--client-auth-token",
         default=None,
-        help="Optional Bearer token required from proxy HTTP clients (or --client-auth-token-env).",
+        help=(
+            "Bearer token required from proxy HTTP clients (or --client-auth-token-env); "
+            "mandatory for credentialed data over TCP."
+        ),
     )
     p_proxy.add_argument(
         "--client-auth-token-env",
@@ -766,6 +769,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "protocol": args.protocol,
                         "render_safe": args.render_safe,
                         "client_auth_enabled": client_auth_token is not None,
+                        "client_auth_required": (
+                            tier is DatasetTier.CREDENTIALED and not args.unix_socket
+                        ),
                     },
                     indent=2,
                 )

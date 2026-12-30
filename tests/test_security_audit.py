@@ -1123,6 +1123,32 @@ def test_proxy_http_host_auth_smuggling_health_socket_and_concurrency(
             cred_p.start_unix_server(tmp_path / "foreign.sock")
 
 
+def test_credentialed_tcp_proxy_requires_client_token(tmp_path: Path) -> None:
+    profile = IsolationProfile(name="cred-tcp", dataset_tier=DatasetTier.CREDENTIALED)
+    trace = tmp_path / "trace.jsonl"
+    with HostInterceptionProxy(profile) as proxy:
+        with pytest.raises(PermissionError, match="unauthenticated TCP proxy"):
+            proxy.start_http_server(upstream_base_url="mock://offline", trace_out=trace)
+        assert not trace.exists()  # refused before touching any file or port
+
+        host, port = proxy.start_http_server(
+            upstream_base_url="mock://offline", client_auth_token="tok"
+        )
+        url = f"http://{host}:{port}/v1/models"
+        with pytest.raises(urllib.error.HTTPError) as unauthorized:
+            urllib.request.urlopen(url, timeout=5)
+        assert unauthorized.value.code == 401
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer tok"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+
+    # Unix sockets are protected by 0600 permissions, so they need no token.
+    with tempfile.TemporaryDirectory() as sock_dir, HostInterceptionProxy(profile) as proxy:
+        proxy.start_unix_http_server(
+            Path(sock_dir) / "p.sock", upstream_base_url="mock://offline"
+        )
+
+
 def test_sbatch_injection_host_isolation_and_runner_inspect_guards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, orcd_host: Path
 ) -> None:
