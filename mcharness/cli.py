@@ -37,6 +37,7 @@ from mcharness.judgemaxxing import (
 )
 from mcharness.provenance import (
     Gate0LeakReport,
+    _strict_json_loads,
     export_prime_rl_rollouts,
     load_traces_jsonl,
     scan_export_file,
@@ -871,13 +872,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "--source (e.g. --source mimic_iv) so DUA protections apply."
             )
         if args.gate0_json:
-            g0_raw = json.loads(Path(args.gate0_json).read_text(encoding="utf-8"))
+            g0_raw = _strict_json_loads(Path(args.gate0_json).read_text(encoding="utf-8"))
+            if not isinstance(g0_raw, dict):
+                raise ValueError("--gate0-json must be a JSON object")
+            raw_time_leaks = g0_raw.get("future_time_leaks")
+            raw_canary_leaks = g0_raw.get("canary_token_leaks")
+            if raw_time_leaks is not None and not isinstance(raw_time_leaks, list):
+                raise ValueError("--gate0-json future_time_leaks must be a JSON list")
+            if raw_canary_leaks is not None and not isinstance(raw_canary_leaks, list):
+                raise ValueError("--gate0-json canary_token_leaks must be a JSON list")
             gate0 = Gate0LeakReport(
-                passed=bool(g0_raw.get("passed", False)),
+                passed=(g0_raw.get("passed") is True),
                 cutoff_minutes=float(g0_raw.get("cutoff_minutes", 360.0)),
                 checked_events=int(g0_raw.get("checked_events", 0)),
-                future_time_leaks=tuple(str(x) for x in g0_raw.get("future_time_leaks", ())),
-                canary_token_leaks=tuple(str(x) for x in g0_raw.get("canary_token_leaks", ())),
+                future_time_leaks=tuple(str(x) for x in (raw_time_leaks or ())),
+                canary_token_leaks=tuple(str(x) for x in (raw_canary_leaks or ())),
             )
         elif tier is DatasetTier.SYNTHETIC:
             gate0 = Gate0LeakReport(

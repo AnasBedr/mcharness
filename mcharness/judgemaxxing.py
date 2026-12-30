@@ -8,6 +8,7 @@ Critical Data hardware target (primary + preemptable/off-SLURM fallbacks).
 
 from __future__ import annotations
 
+import re
 import shlex
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -516,6 +517,21 @@ def build_control_arena_setting(
 
 _MODEL_ENDPOINT_FLAGS: tuple[str, ...] = ("--base-url", "--member", "--panel", "--agent")
 _ALL_ENDPOINT_FLAGS: tuple[str, ...] = (*_MODEL_ENDPOINT_FLAGS, "--insilico-url")
+_SLURM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:@+-]+$")
+
+
+def _validate_slurm_token(label: str, value: str) -> str:
+    """Reject newlines, whitespace, or shell metacharacters in SLURM #SBATCH directives."""
+    if not value or not _SLURM_TOKEN_RE.fullmatch(value):
+        raise ValueError(f"Invalid SLURM {label} value: {value!r}")
+    return value
+
+
+def _validate_bind_host_path(label: str, value: str) -> str:
+    """Reject control characters and Apptainer --bind delimiters (':' and ',') in host paths."""
+    if not value or any(ch in value for ch in (":", ",", "\n", "\r", "\x00")):
+        raise ValueError(f"Invalid {label} path: {value!r}")
+    return value
 
 
 def _extract_flag_values(args: Sequence[str], flag: str) -> list[str]:
@@ -847,11 +863,24 @@ def render_orcd_sbatch(
         )
         combined_extra = _rewrite_endpoint_flags(combined_extra, url_map)
 
-    eff_partition = partition or hw.partition or "mit_normal"
+    eff_partition = _validate_slurm_token("partition", partition or hw.partition or "mit_normal")
     eff_gres = hw.gres if gres is None else gres
+    if eff_gres:
+        _validate_slurm_token("gres", eff_gres)
     eff_cpus = hw.cpus if cpus is None else cpus
-    eff_mem = mem or f"{hw.mem_gb}G"
-    eff_time = time_limit or spec.default_time_limit
+    if isinstance(eff_cpus, bool) or not isinstance(eff_cpus, int) or eff_cpus <= 0:
+        raise ValueError(f"cpus must be a positive integer, got {eff_cpus!r}")
+    eff_mem = _validate_slurm_token("mem", mem or f"{hw.mem_gb}G")
+    eff_time = _validate_slurm_token("time_limit", time_limit or spec.default_time_limit)
+    if isinstance(proxy_port, bool) or not isinstance(proxy_port, int) or not (
+        1 <= proxy_port <= 65535
+    ):
+        raise ValueError(f"proxy_port must be an integer in 1..65535, got {proxy_port!r}")
+    _validate_bind_host_path("shared_pool", shared_pool)
+    if effective_sif.startswith("-") or any(ch in effective_sif for ch in ("\n", "\r", "\x00")):
+        raise ValueError(f"Invalid vllm_sif path: {effective_sif!r}")
+    if python_overlay is not None:
+        _validate_bind_host_path("python_overlay", python_overlay)
     if time_limit is None and eff_partition in ORCD_PUBLIC_PARTITION_LIMITS:
         max_minutes = ORCD_PUBLIC_PARTITION_LIMITS[eff_partition][1]
         if parse_slurm_time_minutes(eff_time) > max_minutes:
@@ -905,12 +934,17 @@ def render_orcd_sbatch(
             "https://github.com/criticaldata/mit/blob/main/docs/onboarding/orcd-mit-access-computing/cheat-sheet-computing-mit-resources.md",
             "module load apptainer 2>/dev/null || true",
             "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY CC CXX",
-            f'SHARED_POOL="{shared_pool}"',
-            f'VLLM_SIF="${{VLLM_SIF:-{effective_sif}}}"',
+            f"SHARED_POOL={shlex.quote(shared_pool)}",
+            f"DEFAULT_VLLM_SIF={shlex.quote(effective_sif)}",
+            'VLLM_SIF="${VLLM_SIF:-${DEFAULT_VLLM_SIF}}"',
             'REPO_DIR="${REPO_DIR:-${PWD}}"',
             'WORK_DIR="${WORK_DIR:-${PWD}/work}"',
-            'export PROMETHEUS_MULTIPROC_DIR="/tmp/vllm_prom_${SLURM_JOB_ID:-$$}"',
-            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out" "${PROMETHEUS_MULTIPROC_DIR}"',
+            (
+                'PROMETHEUS_MULTIPROC_DIR="$(mktemp -d '
+                '"${TMPDIR:-/tmp}/vllm_prom_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+            ),
+            "export PROMETHEUS_MULTIPROC_DIR",
+            'mkdir -p "${WORK_DIR}/logs" "${WORK_DIR}/out"',
         ]
     )
 
@@ -973,16 +1007,24 @@ def render_orcd_sbatch(
         )
         render_safe_flag = "--render-safe " if render_safe else ""
         cleanup_body = (
-            'kill "${PROXY_PID:-}" 2>/dev/null || true; rm -rf "${PROXY_SOCK_DIR}"'
+            'kill "${PROXY_PID:-}" 2>/dev/null || true; '
+            'rm -rf "${PROXY_SOCK_DIR}" "${PROMETHEUS_MULTIPROC_DIR}"'
             + ("; orcd_cleanup" if parsed_serve_models else "")
         )
         sbatch_lines.extend(
             [
-                'PROXY_SOCK_DIR="/tmp/mcharness_proxy_${SLURM_JOB_ID:-$$}"',
+                'HOST_PROXY_DIR="${HOST_PROXY_DIR:-${PWD}/host_proxy}"',
+                'mkdir -p -m 0700 "${HOST_PROXY_DIR}" && chmod 0700 "${HOST_PROXY_DIR}"',
+                (
+                    'PROXY_SOCK_DIR="$(mktemp -d '
+                    '"${TMPDIR:-/tmp}/mcharness_proxy_${SLURM_JOB_ID:-$$}.XXXXXX")"'
+                ),
                 'PROXY_SOCK="${PROXY_SOCK_DIR}/clinical-api.sock"',
-                'mkdir -p "${PROXY_SOCK_DIR}"',
-                'if [[ -z "${MCHARNESS_PYTHON:-}" && -x "${WORK_DIR}/.venv/bin/python" ]]; then',
-                '  MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"',
+                (
+                    'if [[ -z "${MCHARNESS_PYTHON:-}" '
+                    '&& -x "${MCHARNESS_DIR}/.venv/bin/python" ]]; then'
+                ),
+                '  MCHARNESS_PYTHON="${MCHARNESS_DIR}/.venv/bin/python"',
                 "fi",
                 'MCHARNESS_PYTHON="${MCHARNESS_PYTHON:-python3}"',
                 f"mcharness_cleanup() {{ {cleanup_body}; }}",
@@ -999,8 +1041,8 @@ def render_orcd_sbatch(
                     f"{render_safe_flag}"
                     f"--source {shlex.quote(source)} "
                     '--unix-socket "${PROXY_SOCK}" '
-                    '--trace-out "${WORK_DIR}/out/proxy_traces.jsonl" '
-                    '> "${WORK_DIR}/logs/mcharness-proxy-${SLURM_JOB_ID:-$$}.log" 2>&1 &'
+                    '--trace-out "${HOST_PROXY_DIR}/proxy_traces.jsonl" '
+                    '> "${HOST_PROXY_DIR}/mcharness-proxy-${SLURM_JOB_ID:-$$}.log" 2>&1 &'
                 ),
                 "PROXY_PID=$!",
                 'for _ in $(seq 1 50); do [[ -S "${PROXY_SOCK}" ]] && break; sleep 0.1; done',
@@ -1035,8 +1077,14 @@ def render_orcd_sbatch(
         extra_binds = (
             ['  --bind "${MCHARNESS_DIR}:/mcharness:ro" \\'] if needs_mcharness_mount else []
         )
+        no_proxy_cleanup = (
+            'rm -rf "${PROMETHEUS_MULTIPROC_DIR}"'
+            + ("; orcd_cleanup" if parsed_serve_models else "")
+        )
         sbatch_lines.extend(
             [
+                f"mcharness_cleanup() {{ {no_proxy_cleanup}; }}",
+                "trap mcharness_cleanup EXIT",
                 "",
                 f"apptainer exec --containall --cleanenv --net --network=none{nv_flag} \\",
                 '  --bind "${SHARED_POOL}:${SHARED_POOL}:ro" \\',
@@ -1092,15 +1140,17 @@ def run_arm_with_metadata(
         )
     else:
         effective_backend = backend
-    if (
-        tier is DatasetTier.CREDENTIALED
-        and effective_backend is SandboxBackend.SUBPROCESS
-        and command_override is None
-    ):
+    if tier is DatasetTier.CREDENTIALED and effective_backend is SandboxBackend.SUBPROCESS:
         raise PermissionError(
             "Credentialed clinical datasets (MIMIC-IV / full eICU) forbid unisolated "
             "SUBPROCESS execution; use Apptainer, Bubblewrap, or Docker with zero egress."
         )
+    if with_proxy and (
+        isinstance(proxy_port, bool)
+        or not isinstance(proxy_port, int)
+        or not (0 <= proxy_port <= 65535)
+    ):
+        raise ValueError(f"proxy_port must be an integer in 0..65535, got {proxy_port!r}")
     profile = build_arm_profile(
         arm_id, source=source, backend=effective_backend, hardware=hardware
     )
@@ -1179,6 +1229,9 @@ def run_arm_with_metadata(
                     other_env = tuple((k, v) for k, v in profile.extra_env if k != "PYTHONPATH")
                     exec_profile = replace(
                         profile,
+                        network_policy=NetworkPolicy.DENY_ALL,
+                        allow_remote_patient_data=False,
+                        allowed_hosts=(),
                         mounts=(
                             *profile.mounts,
                             MountSpec(sock_dir, "/run/clinical-api", read_only=False),

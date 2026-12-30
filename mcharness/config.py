@@ -36,6 +36,9 @@ class SandboxBackend(str, Enum):
     SUBPROCESS = "subprocess"
 
 
+_FORBIDDEN_MOUNT_CHARS: tuple[str, ...] = (":", ",", "\n", "\r", "\x00")
+
+
 @dataclass(frozen=True)
 class MountSpec:
     """Explicit host-to-sandbox filesystem bind mount."""
@@ -47,6 +50,11 @@ class MountSpec:
     def __post_init__(self) -> None:
         if not self.host_path or not self.sandbox_path:
             raise ValueError("MountSpec requires non-empty host_path and sandbox_path")
+        for label, raw in (("host_path", self.host_path), ("sandbox_path", self.sandbox_path)):
+            if any(ch in raw for ch in _FORBIDDEN_MOUNT_CHARS):
+                raise ValueError(
+                    f"MountSpec.{label} contains forbidden mount delimiter/control char: {raw!r}"
+                )
         if not Path(self.sandbox_path).is_absolute():
             raise ValueError(f"sandbox_path must be absolute: {self.sandbox_path!r}")
 
@@ -54,12 +62,25 @@ class MountSpec:
 _LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
+def _has_unsafe_url_syntax(url: str) -> bool:
+    """Return True if ``url`` contains ASCII control chars, whitespace, or backslashes."""
+    if not url:
+        return True
+    return any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ("\\", " ", "\t") for ch in url
+    )
+
+
 def is_local_endpoint(url: str) -> bool:
     """Return True if ``url`` targets loopback or a Unix-socket proxy."""
+    if _has_unsafe_url_syntax(url):
+        return False
     if url.startswith(("unix://", "offline://", "mock://")):
         return True
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
         return False
     return (parsed.hostname or "").lower() in _LOCAL_HOSTS
 
@@ -107,11 +128,27 @@ class IsolationProfile:
                 )
         if self.network_policy is NetworkPolicy.ALLOWLIST and not self.allowed_hosts:
             raise ValueError("ALLOWLIST network policy requires at least one allowed_host")
+        for host in self.allowed_hosts:
+            if (
+                not host
+                or host != host.strip()
+                or any(ch in host for ch in ("/", ":", "@", "\\", " ", "\t", "\n", "\r", "\x00"))
+            ):
+                raise ValueError(f"Invalid allowed_hosts entry: {host!r}")
 
     def validate_endpoint(self, url: str) -> None:
         """Fail closed if ``url`` violates the profile's DUA/network contract."""
+        if _has_unsafe_url_syntax(url):
+            raise PermissionError(
+                f"Blocked endpoint {url!r}: contains whitespace, backslash, or control characters."
+            )
         if is_local_endpoint(url):
             return
+        parsed = urlparse(url)
+        if parsed.username is not None or parsed.password is not None:
+            raise PermissionError(
+                f"Blocked endpoint {url!r}: embedded URL credentials are forbidden."
+            )
         if self.dataset_tier is DatasetTier.CREDENTIALED:
             raise PermissionError(
                 f"Blocked remote endpoint {url!r}: credentialed clinical data "
@@ -127,7 +164,6 @@ class IsolationProfile:
                 f"Blocked remote endpoint {url!r}: network_policy={self.network_policy.value} "
                 "disallows outbound remote calls."
             )
-        parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
             raise PermissionError(
                 f"Blocked remote endpoint {url!r}: only http/https schemes are allowed."

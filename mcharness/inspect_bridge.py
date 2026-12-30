@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.hardware import require_orcd_host_for_tier
 from mcharness.protocols import ProtocolOutcome
 from mcharness.provenance import Gate0LeakReport, write_id_free_json
 from mcharness.proxy import TraceRecord
@@ -98,7 +99,7 @@ def export_inspect_eval_log(
     omit_outcomes: bool | None = None,
 ) -> Path:
     """Export an Inspect-compatible, strictly ID-free eval log JSON."""
-    if not gate0.passed:
+    if not gate0.passed or gate0.future_time_leaks or gate0.canary_token_leaks:
         raise ValueError(
             "Refused to export eval log because Gate 0 no-future leak test failed."
         )
@@ -231,7 +232,12 @@ class McharnessInspectSandbox:
             return config
         cfg = dict(config) if isinstance(config, Mapping) else {}
         tier = DatasetTier(str(cfg.get("dataset_tier", DatasetTier.SYNTHETIC.value)))
-        backend = SandboxBackend(str(cfg.get("backend", SandboxBackend.SUBPROCESS.value)))
+        default_backend = (
+            SandboxBackend.APPTAINER.value
+            if tier is DatasetTier.CREDENTIALED
+            else SandboxBackend.SUBPROCESS.value
+        )
+        backend = SandboxBackend(str(cfg.get("backend", default_backend)))
         policy = NetworkPolicy(str(cfg.get("network_policy", NetworkPolicy.DENY_ALL.value)))
         return IsolationProfile(
             name=str(cfg.get("name", f"inspect-{task_name or 'sample'}")),
@@ -255,6 +261,15 @@ class McharnessInspectSandbox:
         """Provision a clean per-sample isolated workspace for Inspect AI."""
         del metadata
         profile = cls.profile_from_config(task_name, config)
+        require_orcd_host_for_tier(profile.dataset_tier)
+        if (
+            profile.dataset_tier is DatasetTier.CREDENTIALED
+            and profile.backend is SandboxBackend.SUBPROCESS
+        ):
+            raise PermissionError(
+                "Credentialed clinical datasets forbid unisolated SUBPROCESS execution "
+                "in McharnessInspectSandbox; use apptainer, bwrap, or docker."
+            )
         workspace = tempfile.TemporaryDirectory(prefix="mcharness_inspect_")
         proxy_socket = config.get("proxy_socket") if isinstance(config, Mapping) else None
         return {"default": cls(profile, workspace=workspace, proxy_socket=proxy_socket)}
