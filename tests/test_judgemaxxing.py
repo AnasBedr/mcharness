@@ -643,3 +643,38 @@ def test_run_arm_with_proxy_subprocess_and_container(
             with_proxy=True,
             proxy_protocol="bogus-protocol",
         )
+
+
+def test_render_sbatch_rejects_cache_and_cache_tag_without_prerequisites() -> None:
+    with pytest.raises(ValueError, match="--cache requires --with-proxy"):
+        render_orcd_sbatch(
+            "stage1-leak-test",
+            source="synthetic",
+            with_proxy=False,
+            proxy_cache="/work/cache/proxy.jsonl",
+        )
+    with pytest.raises(ValueError, match="--cache-tag requires both --with-proxy and --cache"):
+        render_orcd_sbatch(
+            "stage1-leak-test",
+            source="synthetic",
+            with_proxy=False,
+            proxy_cache_tag="q4km",
+        )
+    with pytest.raises(ValueError, match="--cache-tag requires both --with-proxy and --cache"):
+        render_orcd_sbatch(
+            "stage1-leak-test",
+            source="synthetic",
+            base_url="http://127.0.0.1:18000/v1",
+            with_proxy=True,
+            proxy_cache=None,
+            proxy_cache_tag="q4km",
+        )
+    # Whitespace-only cache / cache-tag stay treated as unset.
+    rendered = render_orcd_sbatch(
+        "stage1-leak-test",
+        source="synthetic",
+        with_proxy=False,
+        proxy_cache="   ",
+        proxy_cache_tag="   ",
+    )
+    assert "--cache" not in rendered

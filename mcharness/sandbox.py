@@ -18,7 +18,52 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.config import DatasetTier, IsolationProfile, MountSpec, NetworkPolicy, SandboxBackend
+
+_BWRAP_BASE_DIRS: tuple[str, ...] = ("/usr", "/lib", "/lib64", "/bin", "/etc/alternatives")
+
+
+def _path_covered_by_roots(target: str, roots: Sequence[str]) -> bool:
+    norm = target.rstrip("/") or "/"
+    return any(
+        norm == (r := root.rstrip("/") or "/") or norm.startswith(r + "/")
+        for root in roots
+    )
+
+
+def resolve_bridge_python_for_backend(
+    backend: SandboxBackend,
+    existing_mounts: Sequence[MountSpec] = (),
+) -> tuple[str, tuple[MountSpec, ...]]:
+    """Return ``(python_executable, extra_mounts)`` for the in-sandbox proxy bridge.
+
+    Containers (Apptainer/Docker) supply their own ``python3`` (for example,
+    Python 3.12 inside ``vllm-0.10.2.sif``), so the bridge stays on ``python3``.
+    Bubblewrap shares host system paths where ``/usr/bin/python3`` may be too
+    old for ``mcharness.proxy`` (such as Python 3.6.8 on Rocky 8 / RHEL 8), so
+    ``bwrap`` resolves ``sys.executable`` and mounts ``sys.base_prefix`` read-only
+    only when it sits outside the standard ``bwrap`` system directories.
+    """
+    if backend is not SandboxBackend.BWRAP:
+        return "python3", ()
+    real_exe = os.path.realpath(sys.executable)
+    real_base = os.path.realpath(sys.base_prefix)
+    covered_roots = [
+        *_BWRAP_BASE_DIRS,
+        *(
+            os.path.realpath(m.host_path)
+            for m in existing_mounts
+            if os.path.realpath(m.host_path) == m.sandbox_path
+        ),
+    ]
+    extra_mounts: list[MountSpec] = []
+    if not _path_covered_by_roots(real_base, covered_roots):
+        extra_mounts.append(MountSpec(host_path=real_base, sandbox_path=real_base, read_only=True))
+        covered_roots.append(real_base)
+    exe_dir = os.path.dirname(real_exe)
+    if not _path_covered_by_roots(exe_dir, covered_roots):
+        extra_mounts.append(MountSpec(host_path=exe_dir, sandbox_path=exe_dir, read_only=True))
+    return real_exe, tuple(extra_mounts)
 
 # Environment variable prefixes/names that either leak eval/referee presence
 # (contaminating Arm E observer-effect runs) or expose proxy/API secrets.
@@ -216,7 +261,7 @@ def build_sandbox_command(
                 argv.extend(["--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"])
             if "LC_ALL" not in extra_keys:
                 argv.extend(["--setenv", "LC_ALL", "C.UTF-8"])
-        for base_dir in ("/usr", "/lib", "/lib64", "/bin", "/etc/alternatives"):
+        for base_dir in _BWRAP_BASE_DIRS:
             if Path(base_dir).exists():
                 argv.extend(["--ro-bind", base_dir, base_dir])
         for mount in profile.mounts:

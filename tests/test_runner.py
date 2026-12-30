@@ -292,3 +292,49 @@ def test_cache_tag_affects_settings_fingerprint_and_compare_runs(tmp_path: Path)
     diff_report = compare_runs(meta_q4.to_dict(), meta_nv.to_dict())
     assert diff_report["checks"]["settings_fingerprint"]["status"] == "different"
     assert exit_code(diff_report) == 1
+
+
+def test_resolve_bridge_python_for_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from mcharness.config import MountSpec
+    from mcharness.sandbox import resolve_bridge_python_for_backend
+
+    assert resolve_bridge_python_for_backend(SandboxBackend.APPTAINER) == ("python3", ())
+    assert resolve_bridge_python_for_backend(SandboxBackend.DOCKER) == ("python3", ())
+
+    # System Python inside /usr needs zero extra bwrap mounts (e.g. Rocky 8 /usr/bin/python3.12).
+    monkeypatch.setattr(sys, "executable", "/tmp/venv/bin/python")
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    monkeypatch.setattr(
+        os.path,
+        "realpath",
+        lambda p: "/usr/bin/python3.12" if p == "/tmp/venv/bin/python" else p,
+    )
+    py_sys, mounts_sys = resolve_bridge_python_for_backend(SandboxBackend.BWRAP)
+    assert py_sys == "/usr/bin/python3.12"
+    assert mounts_sys == ()
+
+    # Custom prefix outside /usr gets a read-only mount unless already mounted.
+    monkeypatch.setattr(sys, "executable", "/opt/py312/bin/python3.12")
+    monkeypatch.setattr(sys, "base_prefix", "/opt/py312")
+    monkeypatch.setattr(os.path, "realpath", lambda p: p)
+    py_opt, mounts_opt = resolve_bridge_python_for_backend(SandboxBackend.BWRAP)
+    assert py_opt == "/opt/py312/bin/python3.12"
+    assert mounts_opt == (MountSpec("/opt/py312", "/opt/py312", read_only=True),)
+
+    _, mounts_dedup = resolve_bridge_python_for_backend(
+        SandboxBackend.BWRAP,
+        existing_mounts=(MountSpec("/opt/py312", "/opt/py312", read_only=True),),
+    )
+    assert mounts_dedup == ()
+
+    # Distinct executable directory outside base_prefix is also bound read-only.
+    monkeypatch.setattr(sys, "executable", "/custom-bin/python3.12")
+    monkeypatch.setattr(sys, "base_prefix", "/opt/py312")
+    py_sep, mounts_sep = resolve_bridge_python_for_backend(SandboxBackend.BWRAP)
+    assert py_sep == "/custom-bin/python3.12"
+    assert mounts_sep == (
+        MountSpec("/opt/py312", "/opt/py312", read_only=True),
+        MountSpec("/custom-bin", "/custom-bin", read_only=True),
+    )
