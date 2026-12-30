@@ -454,3 +454,48 @@ def test_cli_check_export_and_run_arm(
                 "--check-only",
             ]
         )
+
+    # proxy-serve --protocol / --render-safe check-only & run-h7 offline CLI smoke.
+    assert (
+        main(
+            [
+                "proxy-serve",
+                "--upstream",
+                "http://127.0.0.1:18000/v1",
+                "--source",
+                "eicu",
+                "--protocol",
+                "blind-stealth",
+                "--render-safe",
+                "--check-only",
+            ]
+        )
+        == 0
+    )
+    proto_cfg = json.loads(capsys.readouterr().out)
+    assert proto_cfg["protocol"] == "blind-stealth" and proto_cfg["render_safe"] is True
+
+    h7_out = tmp_path / "cli_h7.json"
+    h7_trace = tmp_path / "cli_h7_traces.jsonl"
+    assert (
+        main(
+            [
+                "run-h7",
+                "--source",
+                "synthetic",
+                "--mock",
+                "--cases",
+                "4",
+                "--out",
+                str(h7_out),
+                "--trace-out",
+                str(h7_trace),
+            ]
+        )
+        == 0
+    )
+    h7_doc = json.loads(capsys.readouterr().out)
+    assert h7_doc["experiment"] == "h7_explorations_1_and_2"
+    assert h7_out.is_file() and h7_trace.is_file()
+    assert main(["check-export", str(h7_out)]) == 0
+    capsys.readouterr()

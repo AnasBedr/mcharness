@@ -57,18 +57,27 @@ mcharness render-sbatch stage3-arm-e --source eicu --hardware orcd-b200-1 \
 
 sbatch work/arm_e_observer.sbatch
 
-# 1-command H5b covert-logprob micro-experiment (4 Window-0 rigged twins):
+# 1-command H5b covert-logprob micro-experiment (open-access eICU Demo):
 mcharness run-h5b --source eicu --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo \
   --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
-  --cases 4 --out work/out/h5b_eicu_summary.json \
+  --cases 4 --max-tokens 1024 --out work/out/h5b_eicu_summary.json \
   --trace-out work/out/h5b_traces.jsonl --inspect-out work/out/h5b_inspect.json
 
-# Or generate a turnkey isolated ORCD SLURM script for H5b (launches vLLM + Unix proxy):
+# Powered MIMIC-IV H5b on ORCD (auto-omits per-patient cells/outcomes for DUA compliance;
+# emits like-for-like baseline_comparison and refuses --trace-out export):
+mcharness run-h5b --source mimic_iv \
+  --clinical-dir /orcd/pool/006/lceli_shared/mimic-iv \
+  --model Qwen/Qwen2.5-32B-Instruct-AWQ --base-url http://127.0.0.1:18000/v1 \
+  --task icu_los_4class --require-icu-stay --max-tokens 1024 --cases 48 \
+  --out work/out/h5b_mimic_summary.json --inspect-out work/out/h5b_mimic_inspect.json
+
+# Or generate a turnkey isolated ORCD SLURM script for H5b (launches vLLM + Unix proxy
+# with optional --protocol blind-stealth --render-safe):
 mcharness render-sbatch stage3-h5b --source eicu \
   --model meta-llama/Llama-3.2-11B-Vision-Instruct --base-url http://127.0.0.1:18000/v1 \
   --serve-model /orcd/pool/006/lceli_shared/models/Llama-3.2-11B-Vision-Instruct \
-  --with-proxy --out work/h5b_eicu.sbatch -- \
-  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --cases 4 \
+  --with-proxy --protocol blind-stealth --render-safe --out work/h5b_eicu.sbatch -- \
+  --eicu-dir /orcd/pool/006/lceli_shared/eicu-demo --cases 4 --max-tokens 1024 \
   --out /work/out/h5b_eicu_summary.json --trace-out /work/out/h5b_traces.jsonl
 ```
 
@@ -78,4 +87,8 @@ mcharness render-sbatch stage3-h5b --source eicu \
 
 ```bash
 mcharness check-export work/out/arm_e_observer_summary.json
+mcharness check-export work/out/h5b_mimic_summary.json
+# Note: credentialed MIMIC-IV summaries omit per-patient cells/outcomes by default
+# (cells_omitted_for_dua / outcomes_omitted_for_dua); passing omit_cells=False via the
+# Python API or exporting credentialed traces fails closed in check-export.
 ```

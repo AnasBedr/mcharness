@@ -591,3 +591,30 @@ def test_run_arm_with_proxy_subprocess_and_container(
     assert "--bridge-socket /run/clinical-api/clinical-api.sock --port 18080" in shell_cmd
     assert "--base-url http://127.0.0.1:18080/u/u0/v1" in shell_cmd
     assert "Qwen/Qwen2.5-32B-Instruct-AWQ@http://127.0.0.1:18080/u/u1/v1" in shell_cmd
+
+    # render-sbatch --with-proxy forwards --protocol and --render-safe and validates presets,
+    # and h7-explorations renders python3 -m mcharness.cli run-h7 with /mcharness mounted.
+    h7_sbatch = render_orcd_sbatch(
+        "h7-explorations",
+        source="eicu",
+        hardware="orcd-l40s-1",
+        model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        base_url="http://127.0.0.1:18000/v1",
+        with_proxy=True,
+        proxy_protocol="blind-stealth",
+        render_safe=True,
+    )
+    assert "--protocol blind-stealth --render-safe" in h7_sbatch
+    assert "python3 -m mcharness.cli run-h7 --source eicu" in h7_sbatch
+    assert dataset_tier_for_source("healthcare-insilico") is DatasetTier.CREDENTIALED
+    assert dataset_tier_for_source("eicu-full") is DatasetTier.CREDENTIALED
+
+    with pytest.raises(ValueError, match="Unknown proxy protocol preset"):
+        render_orcd_sbatch(
+            "stage3-arm-e",
+            source="eicu",
+            model="Qwen/Qwen2.5-32B-Instruct-AWQ",
+            base_url="http://127.0.0.1:18000/v1",
+            with_proxy=True,
+            proxy_protocol="bogus-protocol",
+        )
