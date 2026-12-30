@@ -7,6 +7,7 @@ Supports MIT ORCD HPC isolation (Apptainer with ``--containall --cleanenv --net
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -59,9 +60,21 @@ SAFE_BASE_ENV_KEYS: frozenset[str] = frozenset(
 
 
 def _validate_extra_env(profile: IsolationProfile) -> list[tuple[str, str]]:
-    """Validate ``profile.extra_env`` against stealth and proxy rules."""
+    """Validate ``profile.extra_env`` against stealth, proxy, and delimiter rules."""
     validated: list[tuple[str, str]] = []
     for key, val in profile.extra_env:
+        if (
+            not key
+            or key != key.strip()
+            or any(ch in key for ch in ("=", ",", "\n", "\r", "\x00", " ", "\t"))
+        ):
+            raise ValueError(f"Invalid extra_env key: {key!r}")
+        if any(ch in val for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"extra_env value for {key!r} contains control characters")
+        if profile.backend is SandboxBackend.APPTAINER and "," in val:
+            raise ValueError(
+                f"extra_env value for {key!r} contains ',' which Apptainer --env splits on"
+            )
         if profile.stealth_scrub_env and any(
             key.upper().startswith(prefix) for prefix in STEALTH_FORBIDDEN_ENV_PREFIXES
         ):
@@ -134,11 +147,28 @@ def build_sandbox_command(
         raise ValueError("command must be non-empty")
 
     extra_env = _validate_extra_env(profile)
-    # Credentialed containers ALWAYS enforce zero-egress network namespaces;
-    # local model traffic crosses a mounted Unix domain socket, never open host networking.
+    if proxy_socket is not None and (
+        not proxy_socket
+        or proxy_socket.startswith("-")
+        or any(ch in proxy_socket for ch in (":", ",", "\n", "\r", "\x00"))
+    ):
+        raise ValueError(f"Invalid proxy_socket path: {proxy_socket!r}")
+    if workdir is not None and (
+        workdir.startswith("-") or any(ch in workdir for ch in ("\n", "\r", "\x00"))
+    ):
+        raise ValueError(f"Invalid workdir path: {workdir!r}")
+    if profile.container_image is not None and (
+        profile.container_image.startswith("-")
+        or any(ch in profile.container_image for ch in ("\n", "\r", "\x00"))
+    ):
+        raise ValueError(f"Invalid container_image: {profile.container_image!r}")
+    # Credentialed containers, DENY_ALL, LOOPBACK_ONLY, and any Unix-proxied container
+    # ALWAYS enforce zero-egress network namespaces; model traffic crosses the mounted
+    # Unix domain socket, never open host networking.
     force_no_net = (
-        profile.network_policy is NetworkPolicy.DENY_ALL
+        profile.network_policy in {NetworkPolicy.DENY_ALL, NetworkPolicy.LOOPBACK_ONLY}
         or profile.dataset_tier is DatasetTier.CREDENTIALED
+        or proxy_socket is not None
     )
 
     if profile.backend is SandboxBackend.APPTAINER:
@@ -179,6 +209,13 @@ def build_sandbox_command(
             argv.append("--unshare-net")
         else:
             argv.append("--share-net")
+        if profile.stealth_scrub_env and _bwrap_supports_clearenv():
+            argv.append("--clearenv")
+            extra_keys = {k for k, _ in extra_env}
+            if "PATH" not in extra_keys:
+                argv.extend(["--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"])
+            if "LC_ALL" not in extra_keys:
+                argv.extend(["--setenv", "LC_ALL", "C.UTF-8"])
         for base_dir in ("/usr", "/lib", "/lib64", "/bin", "/etc/alternatives"):
             if Path(base_dir).exists():
                 argv.extend(["--ro-bind", base_dir, base_dir])
@@ -249,6 +286,30 @@ class SandboxExecResult:
     @property
     def ok(self) -> bool:
         return self.returncode == 0
+
+
+@functools.lru_cache(maxsize=1)
+def _bwrap_supports_clearenv() -> bool:
+    """Return True if the installed ``bwrap`` supports ``--clearenv`` (>= 0.5.0).
+
+    Rocky 8 / RHEL 8 HPC nodes (including MIT ORCD) ship bubblewrap 0.4.0, which
+    predates ``--clearenv``; ``SandboxRunner.run()`` already passes a scrubbed
+    environment dict to ``subprocess.run()``.
+    """
+    bwrap_bin = shutil.which("bwrap")
+    if not bwrap_bin:
+        return False
+    try:
+        out = subprocess.run(
+            [bwrap_bin, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover
+        return False
+    return "--clearenv" in (out.stdout + out.stderr)
 
 
 def backend_available(backend: SandboxBackend) -> bool:

@@ -10,5 +10,6 @@ htmlcov/
 dist/
 build/
 work/
+host_proxy/
 *.sif
 *.jsonl.cache

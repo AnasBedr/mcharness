@@ -22,7 +22,8 @@ These are fabricated inputs, not actual benchmark results.
 ## What the report measures
 
 - Counts of recorded model versus non-model trace rows; fixed status counts for
-  model calls (`ok`, `blocked_egress`, `blocked_gate`, `stopped`, `error`, `other`).
+  model calls (`ok`, `blocked_egress`, `blocked_gate`, `blocked_intercept`,
+  `stopped`, `error`, `other`).
   `confirmed_ok_fraction` is the number of `ok` model rows divided by all model
   rows. `other` includes unknown statuses; it is not a confirmed failure count.
 - Median and nearest-rank p95 latency (milliseconds) among model rows with

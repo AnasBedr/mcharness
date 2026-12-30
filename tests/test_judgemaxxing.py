@@ -383,7 +383,10 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     assert "--return-token-ids" in b200_arm_c
     assert "--cache /work/cache/proxy.jsonl" in b200_arm_c
     assert "--cache-tag q4km-vllm010" in b200_arm_c
-    assert 'MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"' in b200_arm_c
+    assert 'MCHARNESS_PYTHON="${MCHARNESS_DIR}/.venv/bin/python"' in b200_arm_c
+    assert "${WORK_DIR}/.venv" not in b200_arm_c
+    assert '--trace-out "${HOST_PROXY_DIR}/proxy_traces.jsonl"' in b200_arm_c
+    assert "mktemp -d" in b200_arm_c
 
     # Multi-model --serve-model validates GPU indices, ports, and empty entries fail-closed.
     arm_c_served = render_orcd_sbatch(

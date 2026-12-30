@@ -226,7 +226,9 @@ def test_proxy_unix_domain_socket_roundtrip_and_malformed_json(sock_dir: Path) -
         assert big_err["allowed"] is False and "byte limit" in big_err["reason"]
 
 
-def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: Path) -> None:
+def test_openai_http_proxy_end_to_end_and_error_paths(
+    tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Helper edge cases for logprobs extraction and empty upstream URL.
     assert _extract_openai_logprobs({}) == []
     assert _extract_openai_logprobs({"choices": [{}]}) == []
@@ -352,8 +354,13 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
                 upstream_base_url=upstream_url,
                 trace_out=trace_file,
                 api_key="local-secret",
+                client_auth_token="client-tok",
             )
             base = f"http://{host}:{port}"
+            # Credentialed TCP requires the client token on every request below.
+            client = urllib.request.build_opener()
+            client.addheaders = [("Authorization", "Bearer client-tok")]
+            monkeypatch.setattr(urllib.request, "urlopen", client.open)
 
             # Health check, GET /v1/models passthrough, & 404 GET/POST
             with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
@@ -458,6 +465,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
 
             conn = http.client.HTTPConnection(host, port, timeout=5)
             conn.putrequest("POST", "/v1/chat/completions")
+            conn.putheader("Authorization", "Bearer client-tok")
             conn.putheader("Content-Length", str(1_048_576 + 5))
             conn.endheaders()
             assert conn.getresponse().status == 413
@@ -467,6 +475,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
             for bad_len in ("not-a-number", "-1"):
                 conn = http.client.HTTPConnection(host, port, timeout=5)
                 conn.putrequest("POST", "/v1/chat/completions")
+                conn.putheader("Authorization", "Bearer client-tok")
                 conn.putheader("Content-Length", bad_len)
                 conn.endheaders()
                 assert conn.getresponse().status == 400
@@ -515,7 +524,12 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
         # Default mock upstream synthesizes OpenAI envelope; upstream error returns 502 and
         # records a status="error" TraceRecord in proxy.traces and trace_out.
         with HostInterceptionProxy(profile) as mock_proxy:
-            h2, p2 = mock_proxy.start_http_server("127.0.0.1", 0, upstream_base_url=upstream_url)
+            h2, p2 = mock_proxy.start_http_server(
+                "127.0.0.1",
+                0,
+                upstream_base_url=upstream_url,
+                client_auth_token="client-tok",
+            )
             with urllib.request.urlopen(
                 urllib.request.Request(
                     f"http://{h2}:{p2}/chat/completions",
@@ -533,7 +547,11 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
         err_trace_file = tmp_path / "err_traces.jsonl"
         with HostInterceptionProxy(profile, upstream=fail_upstream) as err_proxy:
             h3, p3 = err_proxy.start_http_server(
-                "127.0.0.1", 0, upstream_base_url=upstream_url, trace_out=err_trace_file
+                "127.0.0.1",
+                0,
+                upstream_base_url=upstream_url,
+                trace_out=err_trace_file,
+                client_auth_token="client-tok",
             )
             with pytest.raises(urllib.error.HTTPError) as exc_502:
                 urllib.request.urlopen(
@@ -589,6 +607,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
                 route_proxy.start_http_server(
                     "127.0.0.1",
                     0,
+                    client_auth_token="client-tok",
                     upstream_base_url=upstream_url,
                     routes={"bad/name": upstream_url},
                 )
@@ -596,6 +615,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
                 route_proxy.start_http_server(
                     "127.0.0.1",
                     0,
+                    client_auth_token="client-tok",
                     upstream_base_url=upstream_url,
                     routes={"u1": "https://api.openai.com/v1"},
                 )
@@ -606,6 +626,7 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
             rh, rp = route_proxy.start_http_server(
                 "127.0.0.1",
                 0,
+                client_auth_token="client-tok",
                 upstream_base_url=upstream_url,
                 routes={"u0": upstream_url, "u1": "http://127.0.0.1:18001/v1"},
                 route_upstreams={"u1": _custom_route_upstream},
@@ -666,7 +687,10 @@ def test_openai_http_proxy_end_to_end_and_error_paths(tmp_path: Path, sock_dir: 
 
         with HostInterceptionProxy(profile) as mock_models_proxy:
             mh, mp = mock_models_proxy.start_http_server(
-                "127.0.0.1", 0, upstream_base_url="mock://offline"
+                "127.0.0.1",
+                0,
+                upstream_base_url="mock://offline",
+                client_auth_token="client-tok",
             )
             with urllib.request.urlopen(f"http://{mh}:{mp}/models", timeout=5) as r_mm:
                 assert json.loads(r_mm.read().decode("utf-8")) == {"data": [], "object": "list"}

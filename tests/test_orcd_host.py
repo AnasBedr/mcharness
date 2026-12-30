@@ -151,8 +151,17 @@ def test_proxy_serve_reads_call_cache_only_after_host_check(
     monkeypatch.setattr(provenance, "SHA256CallCache", _RecordingCache)
     monkeypatch.setattr(proxy.HostInterceptionProxy, "start_http_server", _stop)
     cache = str(tmp_path / "calls.jsonl")
-    argv = ["proxy-serve", "--upstream", "http://127.0.0.1:9/v1", "--source", "mimic_iv"]
-    argv += ["--cache", cache]
+    argv = [
+        "proxy-serve",
+        "--upstream",
+        "http://127.0.0.1:9/v1",
+        "--source",
+        "mimic_iv",
+        "--client-auth-token",
+        "tok",
+        "--cache",
+        cache,
+    ]
 
     request.getfixturevalue("laptop_host")
     with pytest.raises(PermissionError, match=REFUSED):

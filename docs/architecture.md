@@ -60,4 +60,4 @@
 
 - ORCD compute nodes load Apptainer via `module load apptainer` and bind `/orcd/pool/006/lceli_shared` strictly `:ro`.
 - The default shared container image in `judgemaxxing/scripts/_orcd_vllm.sh` is `vllm-0.10.2.sif`. Serving newer models that require `vLLM >= 0.37.0` (such as `PrimeIntellect/INTELLECT-4`) requires building and binding an updated `.sif` image via `--vllm-sif` / `VLLM_SIF`.
-- Zero writes are permitted to `$HOME` or `/orcd/pool/006/lceli_shared`; all caches, logs, and outputs stay under `WORK_DIR` (`/work` inside the container) and transient `/tmp` scratch is cleaned on exit.
+- Zero writes are permitted to `$HOME` or `/orcd/pool/006/lceli_shared`; all caches, logs, and outputs stay under `WORK_DIR` (`/work` inside the container), except host-only proxy traces and logs, which go to `~/orcd/pool/.mcharness_host_proxy/<job>` (falling back to `$HOME` with a warning only if `~/orcd/pool` is missing) and transient `/tmp` scratch is cleaned on exit.

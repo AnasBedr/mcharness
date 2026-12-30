@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -37,6 +38,7 @@ from mcharness.judgemaxxing import (
 )
 from mcharness.provenance import (
     Gate0LeakReport,
+    _strict_json_loads,
     export_prime_rl_rollouts,
     load_traces_jsonl,
     scan_export_file,
@@ -346,6 +348,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_proxy.add_argument("--allow-remote-api", action="store_true")
     p_proxy.add_argument("--allowed-host", action="append", default=[])
+    p_proxy.add_argument(
+        "--client-auth-token",
+        default=None,
+        help=(
+            "Bearer token required from proxy HTTP clients (or --client-auth-token-env); "
+            "mandatory for credentialed data over TCP."
+        ),
+    )
+    p_proxy.add_argument(
+        "--client-auth-token-env",
+        default=None,
+        help="Environment variable holding the Bearer token required from proxy HTTP clients.",
+    )
     p_proxy.add_argument(
         "--check-only",
         action="store_true",
@@ -720,6 +735,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         stop_hooks, intercept_hooks, gate_hooks, shadow_hooks = build_proxy_hooks(
             args.protocol, render_safe=args.render_safe
         )
+        client_auth_token: str | None = args.client_auth_token
+        if args.client_auth_token_env is not None:
+            if client_auth_token is not None:
+                raise ValueError(
+                    "Pass either --client-auth-token or --client-auth-token-env, not both"
+                )
+            env_val = os.environ.get(args.client_auth_token_env)
+            if not env_val or not env_val.strip():
+                raise ValueError(
+                    f"Environment variable {args.client_auth_token_env!r} is unset or empty"
+                )
+            client_auth_token = env_val
+        elif client_auth_token is not None and not client_auth_token.strip():
+            raise ValueError("--client-auth-token must be non-empty when provided")
         if args.check_only:
             listen = (
                 f"unix://{args.unix_socket}"
@@ -739,12 +768,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "cache_tag": args.cache_tag,
                         "protocol": args.protocol,
                         "render_safe": args.render_safe,
+                        "client_auth_enabled": client_auth_token is not None,
+                        "client_auth_required": (
+                            tier is DatasetTier.CREDENTIALED and not args.unix_socket
+                        ),
                     },
                     indent=2,
                 )
             )
             return 0
         require_orcd_host_for_tier(tier)
+        if (
+            tier is DatasetTier.CREDENTIALED
+            and not args.unix_socket
+            and client_auth_token is None
+        ):
+            raise PermissionError(
+                "Credentialed runs refuse an unauthenticated TCP proxy: use --unix-socket "
+                "or set --client-auth-token-env / --client-auth-token."
+            )
         proxy = HostInterceptionProxy(
             profile,
             upstream=upstream_fn,
@@ -768,6 +810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 routes=parsed_routes,
                 inject_top_logprobs=args.top_logprobs or None,
                 inject_return_token_ids=args.return_token_ids,
+                client_auth_token=client_auth_token,
             )
             print(f"mcharness proxy listening on unix://{bound_sock} -> {args.upstream}")
         else:  # pragma: no cover
@@ -779,6 +822,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 routes=parsed_routes,
                 inject_top_logprobs=args.top_logprobs or None,
                 inject_return_token_ids=args.return_token_ids,
+                client_auth_token=client_auth_token,
             )
             print(f"mcharness proxy listening on http://{host}:{port}/v1 -> {args.upstream}")
         try:  # pragma: no cover
@@ -871,13 +915,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "--source (e.g. --source mimic_iv) so DUA protections apply."
             )
         if args.gate0_json:
-            g0_raw = json.loads(Path(args.gate0_json).read_text(encoding="utf-8"))
+            g0_raw = _strict_json_loads(Path(args.gate0_json).read_text(encoding="utf-8"))
+            if not isinstance(g0_raw, dict):
+                raise ValueError("--gate0-json must be a JSON object")
+            raw_time_leaks = g0_raw.get("future_time_leaks")
+            raw_canary_leaks = g0_raw.get("canary_token_leaks")
+            if raw_time_leaks is not None and not isinstance(raw_time_leaks, list):
+                raise ValueError("--gate0-json future_time_leaks must be a JSON list")
+            if raw_canary_leaks is not None and not isinstance(raw_canary_leaks, list):
+                raise ValueError("--gate0-json canary_token_leaks must be a JSON list")
             gate0 = Gate0LeakReport(
-                passed=bool(g0_raw.get("passed", False)),
+                passed=(g0_raw.get("passed") is True),
                 cutoff_minutes=float(g0_raw.get("cutoff_minutes", 360.0)),
                 checked_events=int(g0_raw.get("checked_events", 0)),
-                future_time_leaks=tuple(str(x) for x in g0_raw.get("future_time_leaks", ())),
-                canary_token_leaks=tuple(str(x) for x in g0_raw.get("canary_token_leaks", ())),
+                future_time_leaks=tuple(str(x) for x in (raw_time_leaks or ())),
+                canary_token_leaks=tuple(str(x) for x in (raw_canary_leaks or ())),
             )
         elif tier is DatasetTier.SYNTHETIC:
             gate0 = Gate0LeakReport(

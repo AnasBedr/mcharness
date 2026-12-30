@@ -150,9 +150,18 @@ def run_command_isolated(
     if with_proxy:
         if not upstream_url:
             raise ValueError("--with-proxy requires --upstream <URL>")
+        if isinstance(proxy_port, bool) or not isinstance(proxy_port, int) or not (
+            0 <= proxy_port <= 65535
+        ):
+            raise ValueError(f"proxy_port must be an integer in 0..65535, got {proxy_port!r}")
         profile.validate_endpoint(upstream_url)
 
     require_orcd_host_for_tier(tier)
+    if tier is DatasetTier.CREDENTIALED and profile.backend is SandboxBackend.SUBPROCESS:
+        raise PermissionError(
+            "Credentialed clinical datasets forbid unisolated SUBPROCESS execution; "
+            "use Apptainer, Bubblewrap, or Docker with zero egress."
+        )
 
     if with_proxy:
         assert upstream_url is not None
@@ -230,6 +239,9 @@ def run_command_isolated(
                     )
                     container_profile = replace(
                         profile,
+                        network_policy=NetworkPolicy.DENY_ALL,
+                        allow_remote_patient_data=False,
+                        allowed_hosts=(),
                         mounts=(
                             *profile.mounts,
                             MountSpec(

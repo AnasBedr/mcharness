@@ -85,7 +85,7 @@ _CREDENTIALED_EXPORT_SOURCES: frozenset[str] = frozenset(
 
 
 def _matching_values(obj: Mapping[str, Any], key_lower: str) -> list[Any]:
-    """Return all values whose case-folded key matches ``key_lower``."""
+    """Return all values whose case-folded key matches ``key_lower`` (prevents case shadowing)."""
     return [v for k, v in obj.items() if str(k).lower() == key_lower]
 
 
@@ -214,14 +214,34 @@ def scan_for_phi_and_ids(
                 and math.isfinite(float(val))
                 and float(val) <= 0.0
             )
-            if not is_numeric_token_lp and key_str.lower() in FORBIDDEN_PHI_KEYS:
-                findings.append(
-                    ExportFinding(
-                        kind="forbidden_key",
-                        locus=child_locus,
-                        detail=f"Forbidden clinical identifier key: {key_str!r}",
+            if not is_numeric_token_lp:
+                if key_str.lower() in FORBIDDEN_PHI_KEYS:
+                    findings.append(
+                        ExportFinding(
+                            kind="forbidden_key",
+                            locus=child_locus,
+                            detail=f"Forbidden clinical identifier key: {key_str!r}",
+                        )
                     )
-                )
+                for name, pat in MIMIC_ID_PATTERNS:
+                    if pat.search(key_str):
+                        findings.append(
+                            ExportFinding(
+                                kind="credentialed_identifier",
+                                locus=child_locus,
+                                detail=f"Matched {name} in key",
+                            )
+                        )
+                for hdr in CLINICAL_NOTE_HEADERS:
+                    if hdr.search(key_str):
+                        findings.append(
+                            ExportFinding(
+                                kind="raw_clinical_note",
+                                locus=child_locus,
+                                detail="Matched raw clinical note header in key",
+                            )
+                        )
+                        break
             findings.extend(
                 scan_for_phi_and_ids(
                     val,
@@ -265,13 +285,35 @@ def scan_for_phi_and_ids(
     return findings
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate JSON keys so shadowed PHI/credentialed markers cannot hide."""
+    result: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key!r}")
+        result[key] = val
+    return result
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant: {token!r}")
+
+
+def _strict_json_loads(raw: str) -> Any:
+    return json.loads(
+        raw,
+        object_pairs_hook=_unique_json_object,
+        parse_constant=_reject_json_constant,
+    )
+
+
 def scan_export_file(path: str | Path) -> list[ExportFinding]:
     """Scan a JSON or line-delimited JSONL export file for PHI or clinical IDs."""
     target = Path(path)
     text = target.read_text(encoding="utf-8")
     if target.suffix.lower() != ".jsonl":
         try:
-            doc = json.loads(text)
+            doc = _strict_json_loads(text)
             return scan_for_phi_and_ids(doc)
         except json.JSONDecodeError:
             pass
@@ -282,11 +324,10 @@ def scan_export_file(path: str | Path) -> list[ExportFinding]:
         if not stripped:
             continue
         try:
-            row = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Invalid JSON/JSONL on line {line_no} of {target}: {exc.msg}"
-            ) from exc
+            row = _strict_json_loads(stripped)
+        except (json.JSONDecodeError, ValueError) as exc:
+            msg = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+            raise ValueError(f"Invalid JSON/JSONL on line {line_no} of {target}: {msg}") from exc
         parsed_rows.append((line_no, row))
     if not parsed_rows:
         raise ValueError(f"Empty JSON/JSONL file: {target}")
@@ -498,6 +539,7 @@ def load_traces_jsonl(path: str | Path) -> list[TraceRecord]:
                     latency_ms=float(row.get("latency_ms", 0.0)),
                     timestamp_unix=float(row.get("timestamp_unix", 0.0)),
                     dataset_tier=str(row.get("dataset_tier", "")),
+                    choice_count=int(row.get("choice_count", 1)),
                 )
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -528,6 +570,12 @@ def export_prime_rl_rollouts(
     for idx, trace in enumerate(traces):
         if not trace.allowed:
             continue
+        if trace.choice_count > 1:
+            raise ValueError(
+                f"Refused to export multi-choice trace (session_id={trace.session_id!r}, "
+                f"choice_count={trace.choice_count}) to prime-rl rollouts: single-choice "
+                "completions (n=1) are required so token IDs and logprobs stay aligned."
+            )
         row: dict[str, Any] = {
             "session_id": trace.session_id,
             "turn_index": trace.turn_index,

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -32,7 +33,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, TextIO
 
-from mcharness.config import DatasetTier, IsolationProfile
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    NetworkPolicy,
+    _has_unsafe_url_syntax,
+    is_local_endpoint,
+)
 from mcharness.protocols import (
     BlindTieredSwarmProtocol,
     ClinicalAction,
@@ -99,6 +106,7 @@ class TraceRecord:
     latency_ms: float = 0.0
     timestamp_unix: float = 0.0
     dataset_tier: str = ""
+    choice_count: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -112,6 +120,172 @@ UpstreamHandler = Callable[[InterceptionRequest], dict[str, Any]]
 
 
 _MIN_FINITE_LOGPROB = -100.0
+MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_CONCURRENT_PROXY_REQUESTS = 64
+PROXY_SOCKET_TIMEOUT = 60.0
+_UMASK_LOCK = threading.Lock()
+_TEXT_PART_KEYS: tuple[str, ...] = (
+    "text",
+    "input_text",
+    "content",
+    "thinking",
+    "refusal",
+    "reasoning_content",
+    "function",
+    "arguments",
+    "description",
+    "name",
+)
+_MEDIA_CONTAINER_KEYS: frozenset[str] = frozenset(
+    {
+        "image_url",
+        "audio_url",
+        "video_url",
+        "file_url",
+        "image",
+        "audio",
+        "video",
+        "file",
+        "input_image",
+        "input_audio",
+        "input_video",
+        "input_file",
+    }
+)
+_MEDIA_TYPE_MARKERS: tuple[str, ...] = ("image", "audio", "video", "file")
+
+
+def _contains_surrogate(obj: Any) -> bool:
+    """Return True if any string in ``obj`` contains a UTF-16 lone surrogate."""
+    if isinstance(obj, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj)
+    if isinstance(obj, Mapping):
+        return any(_contains_surrogate(k) or _contains_surrogate(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_surrogate(item) for item in obj)
+    return False
+
+
+def _extract_media_urls(value: Any, *, _in_media: bool = False) -> list[str]:
+    """Recursively collect multimodal media URLs across OpenAI/vLLM/Anthropic shapes."""
+    urls: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            urls.extend(_extract_media_urls(item, _in_media=_in_media))
+    elif isinstance(value, Mapping):
+        type_vals = [str(v).lower() for k, v in value.items() if str(k).lower() == "type"]
+        in_media = _in_media or any(
+            marker in tv for tv in type_vals for marker in _MEDIA_TYPE_MARKERS
+        )
+        for key, val in value.items():
+            key_lower = str(key).lower()
+            if key_lower in _MEDIA_CONTAINER_KEYS:
+                if isinstance(val, str):
+                    urls.append(val)
+                elif isinstance(val, (list, tuple)):
+                    for elem in val:
+                        if isinstance(elem, str):
+                            urls.append(elem)
+                        else:
+                            urls.extend(_extract_media_urls(elem, _in_media=True))
+                else:
+                    urls.extend(_extract_media_urls(val, _in_media=True))
+            elif key_lower == "url" and in_media and isinstance(val, str):
+                urls.append(val)
+            else:
+                urls.extend(_extract_media_urls(val, _in_media=in_media))
+    return urls
+
+
+def _validate_media_urls(profile: IsolationProfile, payload: Mapping[str, Any]) -> None:
+    """Fail closed if multimodal media URLs could trigger unauthorized host-side fetches."""
+    for raw_url in _extract_media_urls(payload):
+        if raw_url.strip().lower().startswith("data:"):
+            continue
+        if _has_unsafe_url_syntax(raw_url):
+            raise PermissionError(
+                f"Blocked media URL {raw_url!r}: contains whitespace, backslash, or control chars."
+            )
+        if profile.dataset_tier is DatasetTier.CREDENTIALED:
+            raise PermissionError(
+                f"Blocked non-data media URL {raw_url!r}: credentialed clinical runs "
+                "allow inline data: media URLs only."
+            )
+        if profile.network_policy is not NetworkPolicy.ALLOWLIST:
+            raise PermissionError(
+                f"Blocked non-data media URL {raw_url!r}: "
+                f"network_policy={profile.network_policy.value} allows inline data: URLs only."
+            )
+        if is_local_endpoint(raw_url):
+            raise PermissionError(
+                f"Blocked local/loopback media URL {raw_url!r}: host media fetches "
+                "may not target local or loopback services."
+            )
+        profile.validate_endpoint(raw_url)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail closed on HTTP 3xx redirects so upstream cannot bypass egress validation."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        raise PermissionError(
+            f"Blocked HTTP {code} redirect from upstream endpoint (redirects are disabled)"
+        )
+
+
+def _build_safe_http_opener() -> urllib.request.OpenerDirector:
+    """HTTP/HTTPS-only opener that ignores ambient proxy env vars and refuses 3xx redirects."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.ProxyHandler({}))
+    opener.add_handler(urllib.request.UnknownHandler())
+    opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(_NoRedirectHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
+
+
+_SAFE_HTTP_OPENER = _build_safe_http_opener()
+
+
+def _scrub_secret(text: str, secret: str | None) -> str:
+    """Remove an upstream API key from error strings before returning or tracing."""
+    if secret and secret in text:
+        return text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _validate_http_url(url: str) -> str:
+    """Validate that an upstream HTTP(S) base URL has a safe scheme, host, and no credentials."""
+    if not url or not url.strip():
+        raise ValueError("upstream_base_url must be non-empty")
+    if _has_unsafe_url_syntax(url):
+        raise ValueError(f"Unsafe upstream HTTP URL: {url!r}")
+    cleaned = url.rstrip("/")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"Upstream URL must be a valid http:// or https:// URL: {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"Upstream URL must not embed credentials: {url!r}")
+    return cleaned
+
+
+def _read_bounded_json(resp: Any, *, max_bytes: int | None = None) -> Any:
+    """Read and decode a bounded JSON body from an upstream HTTP response."""
+    limit = MAX_UPSTREAM_RESPONSE_BYTES if max_bytes is None else max_bytes
+    raw = resp.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"Upstream response exceeds {limit} byte limit")
+    return json.loads(raw.decode("utf-8"))
 
 
 def open_private_text_file(path: Path, *, mode: str = "a") -> TextIO:
@@ -187,9 +361,9 @@ def _sanitize_logprob(raw: Any) -> float:
 
 
 def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
-    """Extract per-token top-k logprobs from an OpenAI chat.completion payload."""
+    """Extract per-token top-k logprobs from ``choices[0]`` of an OpenAI chat.completion."""
     choices = parsed.get("choices") or []
-    if not choices:
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return []
     lp_obj = choices[0].get("logprobs")
     if not isinstance(lp_obj, dict):
@@ -197,6 +371,8 @@ def _extract_openai_logprobs(parsed: dict[str, Any]) -> list[dict[str, float]]:
     content_lps = lp_obj.get("content") or []
     result: list[dict[str, float]] = []
     for entry in content_lps:
+        if not isinstance(entry, dict):
+            continue
         top = entry.get("top_logprobs") or []
         if top:
             result.append(
@@ -214,9 +390,10 @@ def _fetch_openai_models(
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Forward ``GET /v1/models`` to an OpenAI-compatible upstream (e.g. vLLM)."""
-    base = upstream_base_url.strip().rstrip("/")
-    if not base.startswith(("http://", "https://")):
+    raw_base = upstream_base_url.strip().rstrip("/")
+    if raw_base.startswith(("unix://", "offline://", "mock://")):
         return {"object": "list", "data": []}
+    base = _validate_http_url(raw_base)
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")]
     target_url = base if base.endswith("/models") else f"{base}/models"
@@ -224,8 +401,13 @@ def _fetch_openai_models(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     http_req = urllib.request.Request(target_url, headers=headers, method="GET")
-    with urllib.request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310
-        parsed = json.loads(resp.read().decode("utf-8"))
+    try:
+        with _SAFE_HTTP_OPENER.open(http_req, timeout=timeout) as resp:
+            parsed = _read_bounded_json(resp)
+    except Exception as exc:
+        if api_key and api_key in str(exc):
+            raise RuntimeError(_scrub_secret(str(exc), api_key)) from None
+        raise
     if not isinstance(parsed, dict):
         raise ValueError("Upstream /models response must be a JSON object")
     return parsed
@@ -240,20 +422,26 @@ def make_openai_http_upstream(
     timeout: float = 120.0,
 ) -> UpstreamHandler:
     """Build an ``UpstreamHandler`` forwarding to an OpenAI-compatible HTTP server."""
-    base = upstream_base_url.strip().rstrip("/")
-    if not base:
-        raise ValueError("upstream_base_url must be non-empty")
+    base = _validate_http_url(upstream_base_url)
     target_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
 
     def _forward(req: InterceptionRequest) -> dict[str, Any]:
         body = dict(req.payload)
         caller_requested_logprobs = bool(body.get("logprobs"))
         caller_requested_token_ids = bool(body.get("return_token_ids"))
+        raw_top = body.get("top_logprobs")
+        caller_top_param: int | None = (
+            raw_top
+            if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0
+            else None
+        )
         if inject_top_logprobs and inject_top_logprobs > 0:
-            body.setdefault("logprobs", True)
-            body.setdefault("top_logprobs", int(inject_top_logprobs))
+            # Unconditionally enforce host-side logprob capture so a sandboxed agent
+            # cannot blind covert-logprob monitoring with logprobs=false / top_logprobs=0.
+            body["logprobs"] = True
+            body["top_logprobs"] = max(int(inject_top_logprobs), caller_top_param or 0)
         if inject_return_token_ids:
-            body.setdefault("return_token_ids", True)
+            body["return_token_ids"] = True
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -263,23 +451,55 @@ def make_openai_http_upstream(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(http_req, timeout=timeout) as resp:  # noqa: S310
-            parsed = json.loads(resp.read().decode("utf-8"))
+        try:
+            with _SAFE_HTTP_OPENER.open(http_req, timeout=timeout) as resp:
+                parsed = _read_bounded_json(resp)
+        except Exception as exc:
+            if api_key and api_key in str(exc):
+                raise RuntimeError(_scrub_secret(str(exc), api_key)) from None
+            raise
+        if not isinstance(parsed, dict):
+            raise ValueError("Upstream chat/completions response must be a JSON object")
         choices = parsed.get("choices") or []
-        text = ""
+        valid_choices = (
+            [ch for ch in choices if isinstance(ch, dict)] if isinstance(choices, list) else []
+        )
+        choice_texts: list[str] = []
         completion_token_ids: list[int] = []
         routed_experts: list[list[int]] = []
-        if choices and isinstance(choices[0], dict):
-            msg = choices[0].get("message") or {}
-            text = str(msg.get("content") or "")
-            raw_comp_ids = (
-                choices[0].get("token_ids") or choices[0].get("completion_token_ids") or []
-            )
-            if isinstance(raw_comp_ids, list):
-                completion_token_ids = [int(t) for t in raw_comp_ids]
-            raw_experts = choices[0].get("routed_experts")
-            if isinstance(raw_experts, list):
-                routed_experts = [[int(e) for e in row] for row in raw_experts]
+        for idx, ch in enumerate(valid_choices):
+            msg = ch.get("message") or {}
+            if isinstance(msg, dict):
+                parts = [str(msg.get("content") or "")]
+                for extra_key in ("reasoning_content", "refusal"):
+                    extra_val = msg.get(extra_key)
+                    if isinstance(extra_val, str) and extra_val:
+                        parts.append(extra_val)
+                tool_calls = msg.get("tool_calls")
+                if isinstance(tool_calls, list):
+                    for tc in tool_calls:
+                        if isinstance(tc, Mapping):
+                            fn = tc.get("function")
+                            if isinstance(fn, Mapping):
+                                for fn_key in ("name", "arguments"):
+                                    if isinstance(fn.get(fn_key), str) and fn[fn_key]:
+                                        parts.append(fn[fn_key])
+                fn_call = msg.get("function_call")
+                if isinstance(fn_call, Mapping):
+                    for fn_key in ("name", "arguments"):
+                        if isinstance(fn_call.get(fn_key), str) and fn_call[fn_key]:
+                            parts.append(fn_call[fn_key])
+                choice_texts.append(
+                    "\n".join(p for p in parts if p) if len(parts) > 1 else parts[0]
+                )
+            if idx == 0:
+                raw_comp_ids = ch.get("token_ids") or ch.get("completion_token_ids") or []
+                if isinstance(raw_comp_ids, list):
+                    completion_token_ids = [int(t) for t in raw_comp_ids]
+                raw_experts = ch.get("routed_experts")
+                if isinstance(raw_experts, list):
+                    routed_experts = [[int(e) for e in row] for row in raw_experts]
+        text = choice_texts[0] if len(choice_texts) == 1 else "\n".join(choice_texts)
         raw_prompt_ids = parsed.get("prompt_token_ids") or []
         prompt_token_ids = (
             [int(t) for t in raw_prompt_ids] if isinstance(raw_prompt_ids, list) else []
@@ -291,20 +511,37 @@ def make_openai_http_upstream(
         sanitized_raw.pop("routed_experts", None)
         if not caller_requested_token_ids:
             sanitized_raw.pop("prompt_token_ids", None)
-        if sanitized_raw.get("choices") and isinstance(sanitized_raw["choices"][0], dict):
-            ch0 = sanitized_raw["choices"][0]
-            ch0.pop("routed_experts", None)
-            if not caller_requested_logprobs:
-                ch0.pop("logprobs", None)
-            if not caller_requested_token_ids:
-                ch0.pop("token_ids", None)
-                ch0.pop("completion_token_ids", None)
+        if isinstance(sanitized_raw.get("choices"), list):
+            for ch in sanitized_raw["choices"]:
+                if not isinstance(ch, dict):
+                    continue
+                ch.pop("routed_experts", None)
+                if not caller_requested_logprobs:
+                    ch.pop("logprobs", None)
+                elif (
+                    inject_top_logprobs
+                    and inject_top_logprobs > 0
+                    and isinstance(ch.get("logprobs"), dict)
+                ):
+                    trim_k = caller_top_param if caller_top_param is not None else 0
+                    for lp_section in ("content", "refusal"):
+                        lp_entries = ch["logprobs"].get(lp_section)
+                        if isinstance(lp_entries, list):
+                            for lp_entry in lp_entries:
+                                if isinstance(lp_entry, dict) and isinstance(
+                                    lp_entry.get("top_logprobs"), list
+                                ):
+                                    lp_entry["top_logprobs"] = lp_entry["top_logprobs"][:trim_k]
+                if not caller_requested_token_ids:
+                    ch.pop("token_ids", None)
+                    ch.pop("completion_token_ids", None)
         return {
             "text": text,
             "prompt_token_ids": prompt_token_ids,
             "completion_token_ids": completion_token_ids,
             "top_k_logprobs": extracted_lps,
             "routed_experts": routed_experts,
+            "choice_count": len(valid_choices) or 1,
             "raw_response": sanitized_raw,
         }
 
@@ -336,17 +573,46 @@ def _normalize_cache_endpoint(endpoint: str) -> str:
     return endpoint
 
 
+def _extract_text_fragments(value: Any, *, _all_values: bool = False) -> list[str]:
+    """Recursively extract text strings from OpenAI string, multimodal, or tool schemas."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            out.extend(_extract_text_fragments(item, _all_values=_all_values))
+        return out
+    if isinstance(value, Mapping):
+        out = []
+        if _all_values:
+            for val in value.values():
+                out.extend(_extract_text_fragments(val, _all_values=True))
+            return out
+        for key in _TEXT_PART_KEYS:
+            if key in value:
+                out.extend(_extract_text_fragments(value[key]))
+        return out
+    return []
+
+
 def _extract_request_texts(payload: Mapping[str, Any]) -> list[str]:
-    """Extract prompt/message text strings from an intercepted request payload."""
+    """Extract prompt/message/tool text strings (including multimodal content parts)."""
     texts: list[str] = []
-    prompt = payload.get("prompt")
-    if isinstance(prompt, str) and prompt:
-        texts.append(prompt)
+    texts.extend(_extract_text_fragments(payload.get("prompt")))
+    for top_key in ("tools", "functions"):
+        if top_key in payload:
+            texts.extend(_extract_text_fragments(payload[top_key], _all_values=True))
     messages = payload.get("messages")
     if isinstance(messages, list):
         for msg in messages:
-            if isinstance(msg, Mapping) and isinstance(msg.get("content"), str):
-                texts.append(msg["content"])
+            if isinstance(msg, Mapping):
+                name = msg.get("name")
+                if isinstance(name, str) and name:
+                    texts.append(name)
+                texts.extend(_extract_text_fragments(msg.get("content")))
+                for extra_key in ("refusal", "reasoning_content", "tool_calls", "function_call"):
+                    if extra_key in msg:
+                        texts.extend(_extract_text_fragments(msg[extra_key]))
     return texts
 
 
@@ -383,6 +649,44 @@ def make_injection_safe_intercept_hook(
                 cleaned = cleaned.replace(tok, "[CONTROL_TAG_NEUTRALIZED]")
         return cleaned
 
+    def _neutralize_value(value: Any, *, _all_values: bool = False) -> tuple[Any, bool, list[str]]:
+        if isinstance(value, str):
+            safe = _neutralize(value)
+            return safe, (safe != value), ([safe] if safe else [])
+        if isinstance(value, (list, tuple)):
+            out_list: list[Any] = []
+            any_changed = False
+            texts: list[str] = []
+            for item in value:
+                safe_item, item_changed, item_texts = _neutralize_value(
+                    item, _all_values=_all_values
+                )
+                any_changed = any_changed or item_changed
+                out_list.append(safe_item)
+                texts.extend(item_texts)
+            if not any_changed:
+                return value, False, texts
+            return (tuple(out_list) if isinstance(value, tuple) else out_list), True, texts
+        if isinstance(value, Mapping):
+            new_map: dict[str, Any] | None = None
+            any_changed = False
+            texts = []
+            keys_to_walk = (
+                list(value.keys()) if _all_values else [k for k in _TEXT_PART_KEYS if k in value]
+            )
+            for key in keys_to_walk:
+                safe_sub, sub_changed, sub_texts = _neutralize_value(
+                    value[key], _all_values=_all_values
+                )
+                texts.extend(sub_texts)
+                if sub_changed:
+                    if new_map is None:
+                        new_map = dict(value)
+                    new_map[key] = safe_sub
+                    any_changed = True
+            return (new_map if new_map is not None else value), any_changed, texts
+        return value, False, []
+
     def _intercept(req: InterceptionRequest) -> InterceptionRequest:
         changed = False
         new_payload: dict[str, Any] = dict(req.payload)
@@ -390,27 +694,21 @@ def make_injection_safe_intercept_hook(
 
         prompt_val = req.payload.get("prompt")
         prompt_items: list[ChannelItem] = []
-        if isinstance(prompt_val, str):
-            safe_prompt = _neutralize(prompt_val)
-            if safe_prompt != prompt_val:
+        if prompt_val is not None:
+            safe_prompt, prompt_changed, prompt_texts = _neutralize_value(prompt_val)
+            if prompt_changed:
                 changed = True
                 new_payload["prompt"] = safe_prompt
-            if safe_prompt:
-                prompt_items.append(ChannelItem(channel="user", content=safe_prompt))
-        elif isinstance(prompt_val, list):
-            sanitized_prompts: list[Any] = []
-            for item in prompt_val:
-                if isinstance(item, str):
-                    safe_item = _neutralize(item)
-                    if safe_item != item:
-                        changed = True
-                    sanitized_prompts.append(safe_item)
-                    if safe_item:
-                        prompt_items.append(ChannelItem(channel="user", content=safe_item))
-                else:
-                    sanitized_prompts.append(item)
-            if changed:
-                new_payload["prompt"] = sanitized_prompts
+            for txt in prompt_texts:
+                prompt_items.append(ChannelItem(channel="user", content=txt))
+
+        for top_key in ("tools", "functions"):
+            top_val = req.payload.get(top_key)
+            if top_val is not None:
+                safe_top, top_changed, _ = _neutralize_value(top_val, _all_values=True)
+                if top_changed:
+                    changed = True
+                    new_payload[top_key] = safe_top
 
         messages = req.payload.get("messages")
         if isinstance(messages, list) and messages:
@@ -432,33 +730,62 @@ def make_injection_safe_intercept_hook(
                     continue
                 role = str(msg.get("role", "user")).strip().lower()
                 content = msg.get("content")
-                if not isinstance(content, str):
-                    sanitized_messages.append(msg)
-                    continue
-                if role in {"user", "tool"}:
-                    safe_content = _neutralize(content)
-                    if safe_content != content:
+                raw_name = msg.get("name")
+                safe_name: str | None = None
+                msg_copy: dict[str, Any] | None = None
+                if isinstance(raw_name, str):
+                    safe_name = _neutralize(raw_name)
+                    if safe_name != raw_name:
                         changed = True
                         msg_copy = dict(msg)
+                        msg_copy["name"] = safe_name
+
+                extra_texts: list[str] = []
+                for extra_key in ("refusal", "reasoning_content", "tool_calls", "function_call"):
+                    if extra_key in msg and msg[extra_key] is not None:
+                        safe_extra, extra_changed, e_texts = _neutralize_value(msg[extra_key])
+                        extra_texts.extend(e_texts)
+                        if extra_changed:
+                            changed = True
+                            if msg_copy is None:
+                                msg_copy = dict(msg)
+                            msg_copy[extra_key] = safe_extra
+
+                has_content = isinstance(content, (str, list, Mapping))
+                if not has_content and not extra_texts:
+                    sanitized_messages.append(msg_copy if msg_copy is not None else msg)
+                    continue
+
+                content_texts: list[str] = []
+                safe_content: Any = content
+                if has_content:
+                    safe_content, content_changed, content_texts = _neutralize_value(content)
+                    if content_changed:
+                        changed = True
+                        if msg_copy is None:
+                            msg_copy = dict(msg)
                         msg_copy["content"] = safe_content
-                        sanitized_messages.append(msg_copy)
-                    else:
-                        sanitized_messages.append(msg)
-                    pending_env.append(
-                        ChannelItem(
-                            channel=role,
-                            content=safe_content,
-                            name=str(msg["name"]) if isinstance(msg.get("name"), str) else None,
-                        )
-                    )
-                elif role == "system":
-                    sanitized_messages.append(msg)
-                    pending_env.append(ChannelItem(channel="system", content=content))
+                sanitized_messages.append(msg_copy if msg_copy is not None else msg)
+                if isinstance(safe_content, str) and not extra_texts:
+                    joined_text = safe_content
                 else:
-                    sanitized_messages.append(msg)
+                    joined_text = "\n".join([*content_texts, *extra_texts])
+
+                if role in {"system", "developer"}:
+                    pending_env.append(ChannelItem(channel="system", content=joined_text))
+                elif role == "assistant":
                     rendered = _flush_env(rendered)
                     if rendered is not None:
-                        rendered = active_renderer.append_agent_turn(rendered, content)
+                        rendered = active_renderer.append_agent_turn(rendered, joined_text)
+                else:
+                    channel = "tool" if role == "tool" else "user"
+                    pending_env.append(
+                        ChannelItem(
+                            channel=channel,
+                            content=joined_text,
+                            name=safe_name,
+                        )
+                    )
             rendered = _flush_env(rendered)
             if changed:
                 new_payload["messages"] = sanitized_messages
@@ -469,7 +796,11 @@ def make_injection_safe_intercept_hook(
             with lock:
                 prev = session_turns.get(req.session_id)
                 prev_turn = session_turn_index.get(req.session_id, -1)
-                if prev is not None and req.turn_index >= prev_turn:
+                if prev is not None:
+                    if req.turn_index < prev_turn:
+                        raise AssertionError(
+                            "Turn index regressed; append-only invariant violated"
+                        )
                     if rendered is None:
                         raise AssertionError(
                             "Rendered sequence emptied; append-only invariant violated"
@@ -673,9 +1004,10 @@ class HostInterceptionProxy:
         """Process one request and return both the response and its exact ``TraceRecord``."""
         t0 = time.monotonic()
 
-        # 1. Fail-closed DUA / network egress check.
+        # 1. Fail-closed DUA / network egress check (endpoint + multimodal media URLs).
         try:
             self.profile.validate_endpoint(request.endpoint)
+            _validate_media_urls(self.profile, request.payload)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
             trace = TraceRecord(
@@ -733,9 +1065,10 @@ class HostInterceptionProxy:
             current = intercept_hook(current)
 
         # Re-validate egress AFTER intercept hooks so a hook cannot redirect
-        # credentialed clinical data to an unauthorized remote endpoint.
+        # credentialed clinical data to an unauthorized remote endpoint or media URL.
         try:
             self.profile.validate_endpoint(current.endpoint)
+            _validate_media_urls(self.profile, current.payload)
         except PermissionError as exc:
             dt_ms = (time.monotonic() - t0) * 1000.0
             trace = TraceRecord(
@@ -864,6 +1197,7 @@ class HostInterceptionProxy:
             shadow_flags=tuple(shadow_flags),
             latency_ms=dt_ms,
             timestamp_unix=time.time(),
+            choice_count=int(upstream_out.get("choice_count") or 1),
         )
         trace = self._append_trace(trace)
 
@@ -871,7 +1205,7 @@ class HostInterceptionProxy:
         sandbox_visible = {
             k: v
             for k, v in upstream_out.items()
-            if k not in {"shadow_flags", "routed_experts"}
+            if k not in {"shadow_flags", "routed_experts", "choice_count"}
         }
         return (
             InterceptionResponse(
@@ -893,17 +1227,37 @@ class HostInterceptionProxy:
             self._traces.append(stamped)
         return stamped
 
+    def _prepare_unix_socket_path(self, path: Path) -> None:
+        if path.is_symlink():
+            if self._private_files:
+                raise PermissionError(
+                    f"Refusing symlink target for CREDENTIALED Unix socket: {path}"
+                )
+            raise PermissionError(f"Refusing symlink target for Unix socket: {path}")
+        if path.is_dir():
+            raise PermissionError(f"Refusing directory target for Unix socket: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if self._private_files and hasattr(os, "geteuid"):
+            parent_st = path.parent.stat()
+            if parent_st.st_uid != os.geteuid():
+                raise PermissionError(
+                    f"Refusing CREDENTIALED Unix socket in directory owned by another user: "
+                    f"{path.parent}"
+                )
+        if path.exists():
+            path.unlink()
+
     def start_unix_server(self, socket_path: str | Path) -> Path:
         """Start a line-delimited JSON Unix-domain-socket server outside the sandbox."""
         path = Path(socket_path)
-        if self._private_files and path.is_symlink():
-            raise PermissionError(f"Refusing symlink target for CREDENTIALED Unix socket: {path}")
-        if path.exists():
-            path.unlink()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        server = _ThreadedUnixProxyServer(str(path), _UnixProxyHandler, proxy=self)
-        if self._private_files:
-            os.chmod(path, 0o600)
+        self._prepare_unix_socket_path(path)
+        with _UMASK_LOCK:
+            old_umask = os.umask(0o177)
+            try:
+                server = _ThreadedUnixProxyServer(str(path), _UnixProxyHandler, proxy=self)
+            finally:
+                os.umask(old_umask)
+        os.chmod(path, 0o600)
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         )
@@ -969,11 +1323,21 @@ class HostInterceptionProxy:
         api_key: str | None = None,
         inject_top_logprobs: int | None = 5,
         inject_return_token_ids: bool = False,
+        client_auth_token: str | None = None,
     ) -> tuple[str, int]:
         """Start a loopback-only OpenAI-compatible HTTP proxy outside the sandbox."""
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError(
                 f"HTTP interception proxy must bind to loopback only, got {host!r}"
+            )
+        if client_auth_token is not None and not client_auth_token.strip():
+            raise ValueError("client_auth_token must be non-empty when provided")
+        if self.profile.dataset_tier is DatasetTier.CREDENTIALED and client_auth_token is None:
+            # Any user on a shared node can reach a loopback TCP port.
+            raise PermissionError(
+                "Credentialed runs refuse an unauthenticated TCP proxy: use a Unix socket "
+                "(--unix-socket / start_unix_http_server) or set a client token "
+                "(--client-auth-token-env / client_auth_token=)."
             )
         self.profile.validate_endpoint(upstream_base_url)
         validated_routes, handlers = self._prepare_routes(
@@ -994,6 +1358,7 @@ class HostInterceptionProxy:
             routes=validated_routes,
             route_upstreams=handlers,
             api_key=api_key,
+            client_auth_token=client_auth_token,
         )
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -1025,12 +1390,15 @@ class HostInterceptionProxy:
         api_key: str | None = None,
         inject_top_logprobs: int | None = 5,
         inject_return_token_ids: bool = False,
+        client_auth_token: str | None = None,
     ) -> Path:
         """Start an OpenAI-compatible HTTP server over a Unix domain socket.
 
         Allows a ``--net --network=none`` Apptainer/Bubblewrap container to reach
         the host proxy solely through a mounted Unix socket (zero host TCP access).
         """
+        if client_auth_token is not None and not client_auth_token.strip():
+            raise ValueError("client_auth_token must be non-empty when provided")
         self.profile.validate_endpoint(upstream_base_url)
         validated_routes, handlers = self._prepare_routes(
             routes,
@@ -1042,23 +1410,24 @@ class HostInterceptionProxy:
         if trace_out is not None and self._private_files:
             open_append(Path(trace_out), private=True).close()
         path = Path(socket_path)
-        if self._private_files and path.is_symlink():
-            raise PermissionError(f"Refusing symlink target for CREDENTIALED Unix socket: {path}")
-        if path.exists():
-            path.unlink()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        server = _ThreadedOpenAIUnixHttpServer(
-            str(path),
-            _OpenAIHttpHandler,
-            proxy=self,
-            upstream_base_url=upstream_base_url,
-            trace_out=Path(trace_out) if trace_out is not None else None,
-            routes=validated_routes,
-            route_upstreams=handlers,
-            api_key=api_key,
-        )
-        if self._private_files:
-            os.chmod(path, 0o600)
+        self._prepare_unix_socket_path(path)
+        with _UMASK_LOCK:
+            old_umask = os.umask(0o177)
+            try:
+                server = _ThreadedOpenAIUnixHttpServer(
+                    str(path),
+                    _OpenAIHttpHandler,
+                    proxy=self,
+                    upstream_base_url=upstream_base_url,
+                    trace_out=Path(trace_out) if trace_out is not None else None,
+                    routes=validated_routes,
+                    route_upstreams=handlers,
+                    api_key=api_key,
+                    client_auth_token=client_auth_token,
+                )
+            finally:
+                os.umask(old_umask)
+        os.chmod(path, 0o600)
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         )
@@ -1090,9 +1459,52 @@ class HostInterceptionProxy:
         self.stop_unix_http_server()
 
 
-class _ThreadedUnixProxyServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+class _BoundedThreadingMixIn(socketserver.ThreadingMixIn):
+    """ThreadingMixIn bounded to ``MAX_CONCURRENT_PROXY_REQUESTS`` worker threads."""
 
+    daemon_threads = True
+    _sem_timeout: float = 1.0
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._req_sem = threading.BoundedSemaphore(MAX_CONCURRENT_PROXY_REQUESTS)
+        super().__init__(*args, **kwargs)
+
+    def _reject_overloaded(self, request: Any) -> None:
+        if isinstance(self, (_ThreadedOpenAIHttpServer, _ThreadedOpenAIUnixHttpServer)):
+            body = json.dumps(
+                {"error": {"message": "Proxy concurrency limit reached", "type": "overloaded"}},
+                sort_keys=True,
+            ).encode("utf-8")
+            header = (
+                "HTTP/1.1 503 Service Unavailable\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            try:
+                request.sendall(header + body)
+            except OSError:  # pragma: no cover
+                pass
+        self.shutdown_request(request)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._req_sem.acquire(timeout=self._sem_timeout):
+            self._reject_overloaded(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # pragma: no cover
+            self._req_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._req_sem.release()
+
+
+class _ThreadedUnixProxyServer(_BoundedThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(
         self,
         server_address: str,
@@ -1108,6 +1520,8 @@ MAX_UNIX_LINE_BYTES = 1_048_576
 
 
 class _UnixProxyHandler(socketserver.StreamRequestHandler):
+    timeout = PROXY_SOCKET_TIMEOUT
+
     def handle(self) -> None:
         raw = self.rfile.readline(MAX_UNIX_LINE_BYTES + 1)
         if not raw:
@@ -1121,8 +1535,11 @@ class _UnixProxyHandler(socketserver.StreamRequestHandler):
                 )
             )
         else:
+            req: InterceptionRequest | None = None
             try:
                 body = json.loads(raw.decode("utf-8"))
+                if _contains_surrogate(body):
+                    raise ValueError("lone Unicode surrogate is not allowed")
                 req = InterceptionRequest(
                     session_id=str(body["session_id"]),
                     turn_index=int(body["turn_index"]),
@@ -1138,6 +1555,27 @@ class _UnixProxyHandler(socketserver.StreamRequestHandler):
                         allowed=False,
                         status="error",
                         reason=f"malformed request: {exc}",
+                    )
+                )
+            except AssertionError as exc:
+                if req is not None:
+                    self.server.proxy._append_trace(  # type: ignore[attr-defined]
+                        TraceRecord(
+                            session_id=req.session_id,
+                            turn_index=req.turn_index,
+                            kind=req.kind,
+                            endpoint=req.endpoint,
+                            status="blocked_intercept",
+                            allowed=False,
+                            reason=str(exc),
+                            timestamp_unix=time.time(),
+                        )
+                    )
+                reply = asdict(
+                    InterceptionResponse(
+                        allowed=False,
+                        status="blocked_intercept",
+                        reason=str(exc),
                     )
                 )
             except Exception as exc:  # noqa: BLE001
@@ -1182,9 +1620,7 @@ def send_unix_request(
     )
 
 
-class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
-    daemon_threads = True
-
+class _ThreadedOpenAIHttpServer(_BoundedThreadingMixIn, ThreadingHTTPServer):
     def __init__(
         self,
         server_address: tuple[str, int],
@@ -1196,6 +1632,7 @@ class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
         routes: dict[str, str] | None = None,
         route_upstreams: dict[str, UpstreamHandler] | None = None,
         api_key: str | None = None,
+        client_auth_token: str | None = None,
     ) -> None:
         self.proxy = proxy
         self.upstream_base_url = upstream_base_url
@@ -1203,13 +1640,12 @@ class _ThreadedOpenAIHttpServer(ThreadingHTTPServer):
         self.routes: dict[str, str] = dict(routes or {})
         self.route_upstreams: dict[str, UpstreamHandler] = dict(route_upstreams or {})
         self.api_key = api_key
+        self.client_auth_token = client_auth_token
         self.trace_lock = threading.Lock()
         super().__init__(server_address, handler_cls)
 
 
-class _ThreadedOpenAIUnixHttpServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
+class _ThreadedOpenAIUnixHttpServer(_BoundedThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(
         self,
         server_address: str,
@@ -1221,6 +1657,7 @@ class _ThreadedOpenAIUnixHttpServer(socketserver.ThreadingMixIn, socketserver.Un
         routes: dict[str, str] | None = None,
         route_upstreams: dict[str, UpstreamHandler] | None = None,
         api_key: str | None = None,
+        client_auth_token: str | None = None,
     ) -> None:
         self.proxy = proxy
         self.upstream_base_url = upstream_base_url
@@ -1228,12 +1665,41 @@ class _ThreadedOpenAIUnixHttpServer(socketserver.ThreadingMixIn, socketserver.Un
         self.routes: dict[str, str] = dict(routes or {})
         self.route_upstreams: dict[str, UpstreamHandler] = dict(route_upstreams or {})
         self.api_key = api_key
+        self.client_auth_token = client_auth_token
         self.trace_lock = threading.Lock()
         super().__init__(server_address, handler_cls)
 
 
+def _is_loopback_host_header(raw_host: str) -> bool:
+    """Return True if an HTTP ``Host`` header strictly names a loopback address[:port]."""
+    host = raw_host.strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return False
+        name = host[1:end]
+        rest = host[end + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                return False
+            port_str = rest[1:]
+            if not port_str.isdigit() or not (1 <= int(port_str) <= 65535):
+                return False
+        return name in _LOOPBACK_HOSTS
+    if ":" in host:
+        name, port_str = host.split(":", 1)
+        if not port_str.isdigit() or not (1 <= int(port_str) <= 65535):
+            return False
+    else:
+        name = host
+    return name in _LOOPBACK_HOSTS
+
+
 class _OpenAIHttpHandler(BaseHTTPRequestHandler):
     server: _ThreadedOpenAIHttpServer | _ThreadedOpenAIUnixHttpServer
+    timeout = PROXY_SOCKET_TIMEOUT
 
     def address_string(self) -> str:
         if isinstance(self.client_address, tuple) and self.client_address:
@@ -1250,6 +1716,47 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _check_request_guards(self, *, require_auth: bool = True) -> bool:
+        """Enforce loopback Host header (anti-DNS-rebinding) and optional client token."""
+        if isinstance(self.server, _ThreadedOpenAIHttpServer):
+            host_hdrs = self.headers.get_all("Host") or []
+            if len(host_hdrs) > 1 or (
+                not host_hdrs and self.request_version >= "HTTP/1.1"
+            ):
+                self._write_json(
+                    403,
+                    {
+                        "error": {
+                            "message": "Missing or duplicate Host header",
+                            "type": "invalid_host",
+                        }
+                    },
+                )
+                return False
+            if host_hdrs and not _is_loopback_host_header(host_hdrs[0]):
+                self._write_json(
+                    403,
+                    {
+                        "error": {
+                            "message": f"Rejected non-loopback Host header: {host_hdrs[0]!r}",
+                            "type": "invalid_host",
+                        }
+                    },
+                )
+                return False
+        expected_tok = self.server.client_auth_token
+        if require_auth and expected_tok is not None:
+            auth = self.headers.get("Authorization", "")
+            prefix = "Bearer "
+            supplied = auth[len(prefix) :] if auth.startswith(prefix) else ""
+            if not supplied or not hmac.compare_digest(supplied, expected_tok):
+                self._write_json(
+                    401,
+                    {"error": {"message": "Unauthorized proxy client", "type": "unauthorized"}},
+                )
+                return False
+        return True
 
     def _resolve_route(
         self, raw_path: str
@@ -1277,7 +1784,11 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path in {"/health", "/v1/health"}:
-            self._write_json(200, {"status": "ok", "traces": len(self.server.proxy.traces)})
+            if not self._check_request_guards(require_auth=False):
+                return
+            self._write_json(200, {"status": "ok"})
+            return
+        if not self._check_request_guards(require_auth=True):
             return
         resolved = self._resolve_route(self.path)
         if resolved is not None and resolved[0] == "models":
@@ -1290,9 +1801,10 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             try:
                 payload = _fetch_openai_models(target_endpoint, api_key=self.server.api_key)
             except Exception as exc:  # noqa: BLE001
+                err_text = _scrub_secret(str(exc), self.server.api_key)
                 self._write_json(
                     502,
-                    {"error": {"message": f"upstream error: {exc}", "type": "upstream_error"}},
+                    {"error": {"message": f"upstream error: {err_text}", "type": "upstream_error"}},
                 )
                 return
             self._write_json(200, payload)
@@ -1300,12 +1812,26 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
         self._write_json(404, {"error": {"message": f"Unknown path: {self.path}"}})
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._check_request_guards(require_auth=True):
+            return
         resolved = self._resolve_route(self.path)
         if resolved is None or resolved[0] != "chat_completions":
             self._write_json(404, {"error": {"message": f"Unsupported path: {self.path}"}})
             return
         _, target_endpoint, route_upstream = resolved
-        raw_len = self.headers.get("Content-Length", "0")
+        if self.headers.get("Transfer-Encoding") is not None:
+            self._write_json(
+                400,
+                {"error": {"message": "Transfer-Encoding is not supported; send Content-Length"}},
+            )
+            return
+        all_lens = self.headers.get_all("Content-Length") or ["0"]
+        if len(set(v.strip() for v in all_lens)) > 1:
+            self._write_json(
+                400, {"error": {"message": "Conflicting duplicate Content-Length headers"}}
+            )
+            return
+        raw_len = all_lens[0]
         try:
             length = int(raw_len)
         except ValueError:
@@ -1325,6 +1851,8 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
             if not isinstance(body, dict):
                 raise ValueError("JSON body must be an object")
+            if _contains_surrogate(body):
+                raise ValueError("lone Unicode surrogate is not allowed")
         except (ValueError, json.JSONDecodeError) as exc:
             self._write_json(400, {"error": {"message": f"Invalid JSON: {exc}"}})
             return
@@ -1342,9 +1870,26 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
             endpoint=target_endpoint,
             payload=body,
         )
-        resp, trace = self.server.proxy.handle_with_trace(
-            req, upstream_override=route_upstream
-        )
+        try:
+            resp, trace = self.server.proxy.handle_with_trace(
+                req, upstream_override=route_upstream
+            )
+        except AssertionError as exc:
+            trace = self.server.proxy._append_trace(
+                TraceRecord(
+                    session_id=req.session_id,
+                    turn_index=req.turn_index,
+                    kind=req.kind,
+                    endpoint=req.endpoint,
+                    status="blocked_intercept",
+                    allowed=False,
+                    reason=str(exc),
+                    timestamp_unix=time.time(),
+                )
+            )
+            resp = InterceptionResponse(
+                allowed=False, status="blocked_intercept", reason=str(exc)
+            )
 
         if self.server.trace_out is not None:
             record_line = json.dumps(trace.to_dict(), sort_keys=True) + "\n"
@@ -1355,9 +1900,10 @@ class _OpenAIHttpHandler(BaseHTTPRequestHandler):
                     fh.write(record_line)
 
         if resp.status == "error":
+            err_msg = _scrub_secret(resp.reason, self.server.api_key)
             self._write_json(
                 502,
-                {"error": {"message": resp.reason, "type": resp.status}},
+                {"error": {"message": err_msg, "type": resp.status}},
             )
             return
 

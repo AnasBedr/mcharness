@@ -13,7 +13,15 @@ from typing import Any
 
 from mcharness.provenance import scan_for_phi_and_ids
 
-_STATUSES = ("ok", "blocked_egress", "blocked_gate", "stopped", "error", "other")
+_STATUSES = (
+    "ok",
+    "blocked_egress",
+    "blocked_gate",
+    "blocked_intercept",
+    "stopped",
+    "error",
+    "other",
+)
 _TOKEN_FIELDS = ("prompt_token_ids", "completion_token_ids")
 
 
