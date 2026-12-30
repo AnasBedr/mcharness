@@ -34,11 +34,11 @@ def _proxy(tier: DatasetTier, cache: Path) -> HostInterceptionProxy:
     )
 
 
-def _post(base_url: str) -> None:
+def _post(base_url: str, token: str = "unused") -> None:
     req = urllib.request.Request(
         f"{base_url}/v1/chat/completions",
         data=json.dumps({"model": "m", "messages": []}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
     )
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
@@ -55,8 +55,8 @@ def _post(base_url: str) -> None:
 def test_file_modes_over_http(tmp_path: Path, tier: DatasetTier, expected: int) -> None:
     cache, trace = tmp_path / "out" / "cache.jsonl", tmp_path / "out" / "trace.jsonl"
     with _proxy(tier, cache) as proxy:
-        host, port = proxy.start_http_server(trace_out=trace)
-        _post(f"http://{host}:{port}")
+        host, port = proxy.start_http_server(trace_out=trace, client_auth_token="tok")
+        _post(f"http://{host}:{port}", "tok")
     for path in (cache, trace):
         assert _mode(path) == expected
         assert len(path.read_text(encoding="utf-8").splitlines()) == 1
@@ -116,7 +116,7 @@ def test_refuses_symlinks_non_regular_files_and_secures_sockets_and_rollouts(
         IsolationProfile(name="sock-sec", dataset_tier=DatasetTier.CREDENTIALED)
     ) as p:
         with pytest.raises(PermissionError, match="Refusing symlink"):
-            p.start_http_server(trace_out=link)
+            p.start_http_server(trace_out=link, client_auth_token="tok")
         with pytest.raises(PermissionError, match="Refusing symlink"):
             p.start_unix_server(link)
         with pytest.raises(PermissionError, match="Refusing symlink"):

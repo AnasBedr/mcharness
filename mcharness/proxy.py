@@ -1332,6 +1332,13 @@ class HostInterceptionProxy:
             )
         if client_auth_token is not None and not client_auth_token.strip():
             raise ValueError("client_auth_token must be non-empty when provided")
+        if self.profile.dataset_tier is DatasetTier.CREDENTIALED and client_auth_token is None:
+            # Any user on a shared node can reach a loopback TCP port.
+            raise PermissionError(
+                "Credentialed runs refuse an unauthenticated TCP proxy: use a Unix socket "
+                "(--unix-socket / start_unix_http_server) or set a client token "
+                "(--client-auth-token-env / client_auth_token=)."
+            )
         self.profile.validate_endpoint(upstream_base_url)
         validated_routes, handlers = self._prepare_routes(
             routes,
