@@ -84,26 +84,42 @@ _CREDENTIALED_EXPORT_SOURCES: frozenset[str] = frozenset(
 )
 
 
+def _matching_values(obj: Mapping[str, Any], key_lower: str) -> list[Any]:
+    """Return all values whose case-folded key matches ``key_lower``."""
+    return [v for k, v in obj.items() if str(k).lower() == key_lower]
+
+
+def _has_case_key(obj: Mapping[str, Any], key_lower: str) -> bool:
+    """Return True if any key in ``obj`` case-folds to ``key_lower``."""
+    return any(str(k).lower() == key_lower for k in obj)
+
+
 def _is_credentialed_export_payload(obj: Mapping[str, Any]) -> bool:
     """Return True if a mapping declares a credentialed clinical dataset."""
-    if str(obj.get("dataset_tier", "")).strip().lower() == "credentialed":
+    if any(
+        str(val).strip().lower() == "credentialed"
+        for val in _matching_values(obj, "dataset_tier")
+    ):
         return True
     for key in ("source", "dataset_source"):
-        src = str(obj.get(key, "")).strip().lower().replace("-", "_")
-        if src in _CREDENTIALED_EXPORT_SOURCES:
-            return True
+        for val in _matching_values(obj, key):
+            src = str(val).strip().lower().replace("-", "_")
+            if src in _CREDENTIALED_EXPORT_SOURCES:
+                return True
     return False
 
 
 def _has_per_patient_trace_fields(obj: Mapping[str, Any]) -> bool:
     """Return True if a mapping carries per-patient token trace/logprob payloads."""
-    if any(
-        isinstance(obj.get(k), (list, tuple)) and len(obj[k]) > 0
-        for k in ("top_k_logprobs", "prompt_token_ids", "completion_token_ids")
-    ):
-        return True
-    return "session_id" in obj and (
-        "top_k_logprobs" in obj or "shadow_flags" in obj or "completion_token_ids" in obj
+    for key in ("top_k_logprobs", "prompt_token_ids", "completion_token_ids"):
+        if any(
+            isinstance(val, (list, tuple)) and len(val) > 0 for val in _matching_values(obj, key)
+        ):
+            return True
+    return _has_case_key(obj, "session_id") and (
+        _has_case_key(obj, "top_k_logprobs")
+        or _has_case_key(obj, "shadow_flags")
+        or _has_case_key(obj, "completion_token_ids")
     )
 
 
@@ -133,39 +149,50 @@ def scan_for_phi_and_ids(
     if isinstance(obj, Mapping):
         in_cred = _in_credentialed or _is_credentialed_export_payload(obj)
         if in_cred:
-            if isinstance(obj.get("cells"), (list, tuple, Mapping)) and len(obj["cells"]) > 0:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_cells",
-                        locus=f"{prefix}.cells",
-                        detail=(
-                            "Credentialed clinical export contains per-patient cells/hashes; "
-                            "strip cells and export aggregates only."
-                        ),
+            for key, val in obj.items():
+                key_str = str(key)
+                key_lower = key_str.lower()
+                if (
+                    key_lower == "cells"
+                    and isinstance(val, (list, tuple, Mapping))
+                    and len(val) > 0
+                ):
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_cells",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient cells/hashes; "
+                                "strip cells and export aggregates only."
+                            ),
+                        )
                     )
-                )
-            if isinstance(obj.get("outcomes"), (list, tuple, Mapping)) and len(obj["outcomes"]) > 0:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_outcomes",
-                        locus=f"{prefix}.outcomes",
-                        detail=(
-                            "Credentialed clinical export contains per-patient outcomes; "
-                            "omit outcomes and export aggregates only."
-                        ),
+                elif (
+                    key_lower == "outcomes"
+                    and isinstance(val, (list, tuple, Mapping))
+                    and len(val) > 0
+                ):
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_outcomes",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient outcomes; "
+                                "omit outcomes and export aggregates only."
+                            ),
+                        )
                     )
-                )
-            if "case_id" in obj:
-                findings.append(
-                    ExportFinding(
-                        kind="credentialed_per_patient_case_id",
-                        locus=f"{prefix}.case_id",
-                        detail=(
-                            "Credentialed clinical export contains per-patient case_id records; "
-                            "strip per-case rows and export aggregates only."
-                        ),
+                elif key_lower == "case_id":
+                    findings.append(
+                        ExportFinding(
+                            kind="credentialed_per_patient_case_id",
+                            locus=f"{prefix}.{key_str}",
+                            detail=(
+                                "Credentialed clinical export contains per-patient case_id "
+                                "records; strip per-case rows and export aggregates only."
+                            ),
+                        )
                     )
-                )
             if _has_per_patient_trace_fields(obj):
                 findings.append(
                     ExportFinding(
@@ -199,7 +226,7 @@ def scan_for_phi_and_ids(
                 scan_for_phi_and_ids(
                     val,
                     prefix=child_locus,
-                    _in_token_logprobs=(key_str == "top_k_logprobs"),
+                    _in_token_logprobs=(key_str.lower() == "top_k_logprobs"),
                     _in_credentialed=in_cred,
                     _cred_prescanned=True,
                 )

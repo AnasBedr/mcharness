@@ -113,6 +113,25 @@ class TestCompareRuns(unittest.TestCase):
         bwrap = {**record, "backend": "bwrap"}
         self.check_status(bwrap, bwrap, "container_digest", "not_applicable")
 
+    def test_generic_run_tested_judgemaxxing_sha_not_applicable(self):
+        generic = metadata(tested_judgemaxxing_sha="n/a")
+        report = self.check_status(generic, generic, "tested_judgemaxxing_sha", "not_applicable")
+        self.assertEqual(report["comparison"], "recorded_match")
+        self.assertEqual(exit_code(report), 0)
+        generic_upper = metadata(tested_judgemaxxing_sha="N/A")
+        self.check_status(generic, generic_upper, "tested_judgemaxxing_sha", "not_applicable")
+        diff_lr = self.check_status(generic, metadata(), "tested_judgemaxxing_sha", "different")
+        self.assertEqual(exit_code(diff_lr), 1)
+        diff_rl = self.check_status(metadata(), generic, "tested_judgemaxxing_sha", "different")
+        self.assertEqual(exit_code(diff_rl), 1)
+        indet = self.check_status(
+            generic,
+            metadata(tested_judgemaxxing_sha="unknown"),
+            "tested_judgemaxxing_sha",
+            "indeterminate",
+        )
+        self.assertEqual(exit_code(indet), 2)
+
     def test_execution_failure_or_unknown_separate_from_metadata_comparison(self):
         for update in ({"returncode": 1}, {"stealth_tells_found": ["synthetic warning"]}):
             report = compare_runs(metadata(), metadata(**update))

@@ -1103,3 +1103,60 @@ def test_proxy_protocol_presets_and_injection_safe_renderer_hooks() -> None:
     )
     assert "[CONTROL_TAG_NEUTRALIZED]" in seen_payloads[-1]["messages"][1]["content"]
     assert "http-session" not in rendered_turns
+
+
+def test_proxy_cache_trailing_slash_and_cache_tag(tmp_path: Path) -> None:
+    profile = IsolationProfile(
+        name="cache-tag-test",
+        dataset_tier=DatasetTier.SYNTHETIC,
+        network_policy=NetworkPolicy.DENY_ALL,
+    )
+    req_plain = InterceptionRequest(
+        "s1",
+        0,
+        "model_call",
+        "http://127.0.0.1:18000/v1/chat/completions",
+        payload={"model": "qwen3.5:9b", "messages": [{"role": "user", "content": "chart"}]},
+    )
+    req_slash = InterceptionRequest(
+        "s1",
+        0,
+        "model_call",
+        "http://localhost:19000/v1/chat/completions/",
+        payload={"model": "qwen3.5:9b", "messages": [{"role": "user", "content": "chart"}]},
+    )
+    assert make_proxy_cache_key(req_plain) == make_proxy_cache_key(req_slash)
+
+    calls: list[str] = []
+    cache_file = tmp_path / "tagged.jsonl"
+
+    def _upstream(req: InterceptionRequest) -> dict[str, Any]:
+        calls.append(req.endpoint)
+        return {"text": f"call-{len(calls)}"}
+
+    with HostInterceptionProxy(
+        profile, upstream=_upstream, cache_path=cache_file, cache_tag="q4km"
+    ) as p_q4:
+        r1 = p_q4.handle(req_plain)
+        r2 = p_q4.handle(req_slash)
+        assert r1.output["text"] == "call-1" and r2.output["text"] == "call-1"
+        assert p_q4.cache_misses == 1 and p_q4.cache_hits == 1
+
+    # Different cache_tag on the same model name and cache file must miss cleanly.
+    with HostInterceptionProxy(
+        profile, upstream=_upstream, cache_path=cache_file, cache_tag="nvfp4"
+    ) as p_nv:
+        r3 = p_nv.handle(req_plain)
+        assert r3.output["text"] == "call-2"
+        assert p_nv.cache_misses == 1 and p_nv.cache_hits == 0
+
+    # Empty/whitespace cache_tag preserves default untagged scope cleanly.
+    with HostInterceptionProxy(
+        profile, upstream=_upstream, cache_path=cache_file, cache_tag="   "
+    ) as p_blank:
+        r4 = p_blank.handle(req_plain)
+        assert r4.output["text"] == "call-3"
+    with HostInterceptionProxy(profile, upstream=_upstream, cache_path=cache_file) as p_none:
+        r5 = p_none.handle(req_slash)
+        assert r5.output["text"] == "call-3"
+        assert p_none.cache_hits == 1 and p_none.cache_misses == 0

@@ -326,12 +326,12 @@ _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _normalize_cache_endpoint(endpoint: str) -> str:
-    """Strip ephemeral loopback ports so restarted local servers hit the same cache."""
+    """Strip ephemeral loopback ports and trailing slashes for stable cache hits."""
     parsed = urllib.parse.urlsplit(endpoint.strip())
     host = (parsed.hostname or "").lower()
     if parsed.scheme in {"http", "https"} and host in _LOOPBACK_HOSTS:
         return urllib.parse.urlunsplit(
-            (parsed.scheme, "127.0.0.1", parsed.path, parsed.query, "")
+            (parsed.scheme, "127.0.0.1", parsed.path.rstrip("/"), parsed.query, "")
         )
     return endpoint
 
@@ -622,6 +622,7 @@ class HostInterceptionProxy:
         shadow_hooks: tuple[ShadowHook, ...] = (),
         cache_path: str | Path | None = None,
         cache_scope: Mapping[str, Any] | None = None,
+        cache_tag: str | None = None,
     ) -> None:
         self.profile = profile
         self._private_files = profile.dataset_tier is DatasetTier.CREDENTIALED
@@ -633,7 +634,10 @@ class HostInterceptionProxy:
         self._lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._cache: Any = None
-        self._cache_scope: dict[str, Any] | None = dict(cache_scope) if cache_scope else None
+        scope: dict[str, Any] = dict(cache_scope) if cache_scope else {}
+        if cache_tag is not None and cache_tag.strip():
+            scope["cache_tag"] = cache_tag.strip()
+        self._cache_scope: dict[str, Any] | None = scope or None
         if cache_path is not None:
             from mcharness.provenance import SHA256CallCache
 

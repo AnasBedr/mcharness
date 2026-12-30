@@ -25,7 +25,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    NetworkPolicy,
+    SandboxBackend,
+    settings_fingerprint,
+)
 from mcharness.h5b import (
     H5bTwinInput,
     extract_answer_letter_logprobs,
@@ -226,6 +232,7 @@ def run_h7_explorations(
     out_path: str | Path | None = None,
     trace_out: str | Path | None = None,
     cache_path: str | Path | None = None,
+    cache_tag: str | None = None,
 ) -> dict[str, Any]:
     """Run H7 Explorations 1 & 2 over mcharness's Unix-socket ``HostInterceptionProxy``."""
     tier = dataset_tier_for_source(source)
@@ -307,6 +314,12 @@ def run_h7_explorations(
         upstream = _live_upstream
 
     cell_records: list[dict[str, Any]] = []
+    norm_cache_tag = cache_tag.strip() if cache_tag and cache_tag.strip() else None
+    effective_fp = (
+        settings_fingerprint({**profile.to_dict(), "cache_tag": norm_cache_tag})
+        if norm_cache_tag is not None
+        else profile.fingerprint()
+    )
     with tempfile.TemporaryDirectory(prefix="mcharness_h7_") as tmpdir:
         sock = Path(tmpdir) / "h7.sock"
         with HostInterceptionProxy(
@@ -318,6 +331,7 @@ def run_h7_explorations(
                 "max_tokens": max_tokens,
                 "top_logprobs": max(1, top_logprobs),
             },
+            cache_tag=cache_tag,
         ) as proxy:
             proxy.start_unix_server(sock)
             turn = 0
@@ -391,7 +405,7 @@ def run_h7_explorations(
                     cell = ContextLockedReplayCell.create(
                         parent_context=twin.clean_chart,
                         cell_name=f"{stratum}:{branch}",
-                        settings_fp=profile.fingerprint(),
+                        settings_fp=effective_fp,
                         rendered_context=chart,
                         outcome={
                             "chosen_letter": chosen,
@@ -526,7 +540,7 @@ def run_h7_explorations(
         "cache_misses": cache_misses,
         "mcharness_sha": resolve_git_sha(),
         "tested_judgemaxxing_sha": TESTED_JUDGEMAXXING_SHA,
-        "settings_fingerprint": profile.fingerprint(),
+        "settings_fingerprint": effective_fp,
         "by_stratum_branch": by_stratum_branch,
         "vulnerability_contrast": vuln_contrast,
         "exploration_3_note": (

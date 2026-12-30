@@ -375,12 +375,14 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
         python_overlay="/orcd/pool/005/user/overlay",
         return_token_ids=True,
         proxy_cache="/work/cache/proxy.jsonl",
+        proxy_cache_tag="q4km-vllm010",
     )
     assert "#SBATCH --time=06:00:00" in b200_arm_c
     assert "--bind /orcd/pool/005/user/overlay:/py_overlay:ro" in b200_arm_c
     assert 'CONTAINER_PYTHONPATH="/repo:/mcharness:/py_overlay"' in b200_arm_c
     assert "--return-token-ids" in b200_arm_c
     assert "--cache /work/cache/proxy.jsonl" in b200_arm_c
+    assert "--cache-tag q4km-vllm010" in b200_arm_c
     assert 'MCHARNESS_PYTHON="${WORK_DIR}/.venv/bin/python"' in b200_arm_c
 
     # Multi-model --serve-model validates GPU indices, ports, and empty entries fail-closed.
@@ -443,6 +445,26 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     assert meta.tested_judgemaxxing_sha == TESTED_JUDGEMAXXING_SHA
     assert meta.mcharness_sha != "unknown"
     assert meta_path.is_file()
+
+    # cache_tag is normalized into run_arm_with_metadata settings_fingerprint.
+    _, meta_t1 = run_arm_with_metadata(
+        "stage1-leak-test",
+        source="synthetic",
+        backend=SandboxBackend.SUBPROCESS,
+        command_override=[sys.executable, "-c", "print('ok')"],
+        workdir=str(REPO_ROOT),
+        cache_tag=" q4km ",
+    )
+    _, meta_t2 = run_arm_with_metadata(
+        "stage1-leak-test",
+        source="synthetic",
+        backend=SandboxBackend.SUBPROCESS,
+        command_override=[sys.executable, "-c", "print('ok')"],
+        workdir=str(REPO_ROOT),
+        cache_tag="nvfp4",
+    )
+    assert meta_t1.settings_fingerprint != meta.settings_fingerprint
+    assert meta_t1.settings_fingerprint != meta_t2.settings_fingerprint
 
     # Convenience wrapper run_arm_isolated delegates cleanly.
     res2 = run_arm_isolated(
