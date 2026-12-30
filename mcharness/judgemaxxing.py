@@ -50,7 +50,11 @@ from mcharness.proxy import (
     build_proxy_hooks,
     make_openai_http_upstream,
 )
-from mcharness.sandbox import SandboxExecResult, SandboxRunner
+from mcharness.sandbox import (
+    SandboxExecResult,
+    SandboxRunner,
+    resolve_bridge_python_for_backend,
+)
 
 MCHARNESS_REPO_URL = "https://github.com/criticaldata/mcharness"
 DEFAULT_ORCD_VLLM_SIF = LEGACY_ORCD_VLLM_SIF
@@ -632,17 +636,23 @@ def _build_proxy_url_map(
     return primary, routes, url_map
 
 
-def _build_in_container_bridge_command(inner_cmd: str, proxy_port: int) -> str:
+def _build_in_container_bridge_command(
+    inner_cmd: str,
+    proxy_port: int,
+    *,
+    bridge_python: str = "python3",
+) -> str:
     """Build shell command launching loopback->Unix bridge + readiness poll + inner arm."""
+    quoted_py = shlex.quote(bridge_python)
     probe_py = (
         f"import socket; socket.create_connection(('127.0.0.1', {proxy_port}), 0.2).close()"
     )
     wait_bridge = (
-        f'for _ in $(seq 1 100); do python3 -c "{probe_py}" 2>/dev/null && break; '
-        f'sleep 0.1; done; python3 -c "{probe_py}"'
+        f'for _ in $(seq 1 100); do {quoted_py} -c "{probe_py}" 2>/dev/null && break; '
+        f'sleep 0.1; done; {quoted_py} -c "{probe_py}"'
     )
     return (
-        "python3 -m mcharness.proxy "
+        f"{quoted_py} -m mcharness.proxy "
         "--bridge-socket /run/clinical-api/clinical-api.sock "
         f"--port {proxy_port} & BRIDGE_PID=$!; "
         'trap \'kill "$BRIDGE_PID" 2>/dev/null || true\' EXIT; '
@@ -850,6 +860,14 @@ def render_orcd_sbatch(
 
     # Validate EVERY endpoint flag (--base-url, --member, --panel, --agent, --insilico-url).
     model_upstreams = validate_arm_endpoints(profile, combined_extra)
+    norm_proxy_cache = proxy_cache.strip() if proxy_cache and proxy_cache.strip() else None
+    norm_proxy_cache_tag = (
+        proxy_cache_tag.strip() if proxy_cache_tag and proxy_cache_tag.strip() else None
+    )
+    if norm_proxy_cache and not with_proxy:
+        raise ValueError("--cache requires --with-proxy in render-sbatch.")
+    if norm_proxy_cache_tag and (not with_proxy or not norm_proxy_cache):
+        raise ValueError("--cache-tag requires both --with-proxy and --cache in render-sbatch.")
     proxy_primary_upstream: str | None = None
     proxy_routes: list[tuple[str, str]] = []
     if with_proxy:
@@ -1045,10 +1063,10 @@ def render_orcd_sbatch(
             f"--route {shlex.quote(f'{rid}={rurl}')} " for rid, rurl in proxy_routes
         )
         token_ids_flag = "--return-token-ids " if return_token_ids else ""
-        cache_flag = f"--cache {shlex.quote(proxy_cache)} " if proxy_cache else ""
+        cache_flag = f"--cache {shlex.quote(norm_proxy_cache)} " if norm_proxy_cache else ""
         cache_tag_flag = (
-            f"--cache-tag {shlex.quote(proxy_cache_tag.strip())} "
-            if proxy_cache_tag and proxy_cache_tag.strip()
+            f"--cache-tag {shlex.quote(norm_proxy_cache_tag)} "
+            if norm_proxy_cache_tag
             else ""
         )
         protocol_flag = (
@@ -1309,6 +1327,9 @@ def run_arm_with_metadata(
                     existing_py = dict(profile.extra_env).get("PYTHONPATH", "")
                     new_py = f"{existing_py}:/mcharness" if existing_py else "/mcharness"
                     other_env = tuple((k, v) for k, v in profile.extra_env if k != "PYTHONPATH")
+                    bridge_py, bridge_mounts = resolve_bridge_python_for_backend(
+                        profile.backend, profile.mounts
+                    )
                     exec_profile = replace(
                         profile,
                         network_policy=NetworkPolicy.DENY_ALL,
@@ -1316,6 +1337,7 @@ def run_arm_with_metadata(
                         allowed_hosts=(),
                         mounts=(
                             *profile.mounts,
+                            *bridge_mounts,
                             MountSpec(sock_dir, "/run/clinical-api", read_only=False),
                             MountSpec(mcharness_root, "/mcharness", read_only=True),
                         ),
@@ -1324,7 +1346,11 @@ def run_arm_with_metadata(
                     wrapped_cmd = [
                         "bash",
                         "-lc",
-                        _build_in_container_bridge_command(shlex.join(inner), effective_port),
+                        _build_in_container_bridge_command(
+                            shlex.join(inner),
+                            effective_port,
+                            bridge_python=bridge_py,
+                        ),
                     ]
                     result = SandboxRunner(exec_profile).run(
                         wrapped_cmd, workdir=workdir, timeout=timeout
