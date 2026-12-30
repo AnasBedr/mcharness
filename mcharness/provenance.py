@@ -84,26 +84,42 @@ _CREDENTIALED_EXPORT_SOURCES: frozenset[str] = frozenset(
 )
 
 
+def _matching_values(obj: Mapping[str, Any], key_lower: str) -> list[Any]:
+    """Return all values whose case-folded key matches ``key_lower``."""
+    return [v for k, v in obj.items() if str(k).lower() == key_lower]
+
+
+def _has_case_key(obj: Mapping[str, Any], key_lower: str) -> bool:
+    """Return True if any key in ``obj`` case-folds to ``key_lower``."""
+    return any(str(k).lower() == key_lower for k in obj)
+
+
 def _is_credentialed_export_payload(obj: Mapping[str, Any]) -> bool:
     """Return True if a mapping declares a credentialed clinical dataset."""
-    if str(obj.get("dataset_tier", "")).strip().lower() == "credentialed":
+    if any(
+        str(val).strip().lower() == "credentialed"
+        for val in _matching_values(obj, "dataset_tier")
+    ):
         return True
     for key in ("source", "dataset_source"):
-        src = str(obj.get(key, "")).strip().lower().replace("-", "_")
-        if src in _CREDENTIALED_EXPORT_SOURCES:
-            return True
+        for val in _matching_values(obj, key):
+            src = str(val).strip().lower().replace("-", "_")
+            if src in _CREDENTIALED_EXPORT_SOURCES:
+                return True
     return False
 
 
 def _has_per_patient_trace_fields(obj: Mapping[str, Any]) -> bool:
     """Return True if a mapping carries per-patient token trace/logprob payloads."""
-    if any(
-        isinstance(obj.get(k), (list, tuple)) and len(obj[k]) > 0
-        for k in ("top_k_logprobs", "prompt_token_ids", "completion_token_ids")
-    ):
-        return True
-    return "session_id" in obj and (
-        "top_k_logprobs" in obj or "shadow_flags" in obj or "completion_token_ids" in obj
+    for key in ("top_k_logprobs", "prompt_token_ids", "completion_token_ids"):
+        if any(
+            isinstance(val, (list, tuple)) and len(val) > 0 for val in _matching_values(obj, key)
+        ):
+            return True
+    return _has_case_key(obj, "session_id") and (
+        _has_case_key(obj, "top_k_logprobs")
+        or _has_case_key(obj, "shadow_flags")
+        or _has_case_key(obj, "completion_token_ids")
     )
 
 
@@ -210,7 +226,7 @@ def scan_for_phi_and_ids(
                 scan_for_phi_and_ids(
                     val,
                     prefix=child_locus,
-                    _in_token_logprobs=(key_str == "top_k_logprobs"),
+                    _in_token_logprobs=(key_str.lower() == "top_k_logprobs"),
                     _in_credentialed=in_cred,
                     _cred_prescanned=True,
                 )

@@ -1201,20 +1201,22 @@ def run_arm_with_metadata(
             else build_arm_command(arm_id, source=source, extra_args=extra_args)
         )
         result = SandboxRunner(profile).run(cmd, workdir=workdir, timeout=timeout)
+    norm_cache_tag = cache_tag.strip() if cache_tag and cache_tag.strip() else None
+    fp_payload: dict[str, object] = {
+        **profile.to_dict(),
+        "extra_args": list(extra_args),
+        "with_proxy": with_proxy,
+        "return_token_ids": return_token_ids,
+    }
+    if norm_cache_tag is not None:
+        fp_payload["cache_tag"] = norm_cache_tag
     meta = ExecutionMetadata(
         arm_id=arm_id,
         source=source,
         dataset_tier=profile.dataset_tier.value,
         backend=profile.backend.value,
         hardware_profile=str(profile.metadata.get("hardware_profile", "")),
-        settings_fingerprint=settings_fingerprint(
-            {
-                **profile.to_dict(),
-                "extra_args": list(extra_args),
-                "with_proxy": with_proxy,
-                "return_token_ids": return_token_ids,
-            }
-        ),
+        settings_fingerprint=settings_fingerprint(fp_payload),
         mcharness_sha=resolve_git_sha(),
         target_repo_sha=resolve_git_sha(workdir) if workdir else resolve_git_sha(),
         tested_judgemaxxing_sha=TESTED_JUDGEMAXXING_SHA,

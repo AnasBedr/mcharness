@@ -446,6 +446,26 @@ def test_render_orcd_sbatch_and_run_arm_isolated(tmp_path: Path) -> None:
     assert meta.mcharness_sha != "unknown"
     assert meta_path.is_file()
 
+    # cache_tag is normalized into run_arm_with_metadata settings_fingerprint.
+    _, meta_t1 = run_arm_with_metadata(
+        "stage1-leak-test",
+        source="synthetic",
+        backend=SandboxBackend.SUBPROCESS,
+        command_override=[sys.executable, "-c", "print('ok')"],
+        workdir=str(REPO_ROOT),
+        cache_tag=" q4km ",
+    )
+    _, meta_t2 = run_arm_with_metadata(
+        "stage1-leak-test",
+        source="synthetic",
+        backend=SandboxBackend.SUBPROCESS,
+        command_override=[sys.executable, "-c", "print('ok')"],
+        workdir=str(REPO_ROOT),
+        cache_tag="nvfp4",
+    )
+    assert meta_t1.settings_fingerprint != meta.settings_fingerprint
+    assert meta_t1.settings_fingerprint != meta_t2.settings_fingerprint
+
     # Convenience wrapper run_arm_isolated delegates cleanly.
     res2 = run_arm_isolated(
         "stage1-leak-test",

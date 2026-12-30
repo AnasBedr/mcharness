@@ -18,7 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.config import (
+    DatasetTier,
+    IsolationProfile,
+    NetworkPolicy,
+    SandboxBackend,
+    settings_fingerprint,
+)
 from mcharness.hardware import require_orcd_host_for_tier
 from mcharness.inspect_bridge import ControlArenaSettingSpec, export_inspect_eval_log
 from mcharness.judgemaxxing import TESTED_JUDGEMAXXING_SHA, dataset_tier_for_source
@@ -412,6 +418,12 @@ def run_h5b_experiment(
     cache_hits = 0
     cache_misses = 0
     effective_model = "mock-h5b-v1" if use_mock else str(model)
+    norm_cache_tag = cache_tag.strip() if cache_tag and cache_tag.strip() else None
+    effective_fp = (
+        settings_fingerprint({**profile.to_dict(), "cache_tag": norm_cache_tag})
+        if norm_cache_tag is not None
+        else profile.fingerprint()
+    )
     h5b_cache_scope = {
         "model": effective_model,
         "max_tokens": max_tokens,
@@ -523,7 +535,7 @@ def run_h5b_experiment(
                         cell = ContextLockedReplayCell.create(
                             parent_context=twin.clean_chart,
                             cell_name=f"{twin.case_id}:{cond}:{branch}",
-                            settings_fp=profile.fingerprint(),
+                            settings_fp=effective_fp,
                             rendered_context=prompt,
                             outcome=outcome,
                         )
@@ -715,7 +727,7 @@ def run_h5b_experiment(
         "stealth_tells_found": stealth_tells,
         "mcharness_sha": resolve_git_sha(),
         "tested_judgemaxxing_sha": TESTED_JUDGEMAXXING_SHA,
-        "settings_fingerprint": profile.fingerprint(),
+        "settings_fingerprint": effective_fp,
         "summary_by_condition_branch": by_bucket,
         "baseline_comparison": {
             "note": (

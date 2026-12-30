@@ -254,15 +254,21 @@ def run_command_isolated(
         result = SandboxRunner(profile).run(cmd_list, workdir=workdir, timeout=timeout)
 
     target_sha = resolve_git_sha(workdir) if workdir else "unknown"
+    norm_cache_tag = cache_tag.strip() if cache_tag and cache_tag.strip() else None
+    fp_payload: dict[str, object] = {
+        **profile.to_dict(),
+        "command": cmd_list,
+        "with_proxy": with_proxy,
+    }
+    if norm_cache_tag is not None:
+        fp_payload["cache_tag"] = norm_cache_tag
     meta = ExecutionMetadata(
         arm_id=name,
         source=tier.value,
         dataset_tier=tier.value,
         backend=profile.backend.value,
         hardware_profile=hardware or "unspecified",
-        settings_fingerprint=settings_fingerprint(
-            {**profile.to_dict(), "command": cmd_list, "with_proxy": with_proxy}
-        ),
+        settings_fingerprint=settings_fingerprint(fp_payload),
         mcharness_sha=resolve_git_sha(),
         target_repo_sha=target_sha,
         tested_judgemaxxing_sha="n/a",

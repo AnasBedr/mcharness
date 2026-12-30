@@ -264,3 +264,31 @@ def test_generic_quickstart_example_runs_end_to_end(tmp_path: Path) -> None:
     assert out["returncode"] == 0
     assert out["answer"] == "Final answer: B"
     assert out["stealth_tells_found"] == []
+
+
+def test_cache_tag_affects_settings_fingerprint_and_compare_runs(tmp_path: Path) -> None:
+    from mcharness.compare_runs import compare_runs, exit_code
+
+    cmd = [sys.executable, "-c", "print('ok')"]
+    _, meta_default = run_command_isolated(cmd, tier=DatasetTier.SYNTHETIC, workdir=".")
+    _, meta_blank = run_command_isolated(
+        cmd, tier=DatasetTier.SYNTHETIC, workdir=".", cache_tag="   "
+    )
+    _, meta_q4 = run_command_isolated(
+        cmd, tier=DatasetTier.SYNTHETIC, workdir=".", cache_tag=" q4km "
+    )
+    _, meta_q4_exact = run_command_isolated(
+        cmd, tier=DatasetTier.SYNTHETIC, workdir=".", cache_tag="q4km"
+    )
+    _, meta_nv = run_command_isolated(
+        cmd, tier=DatasetTier.SYNTHETIC, workdir=".", cache_tag="nvfp4"
+    )
+    assert meta_default.settings_fingerprint == meta_blank.settings_fingerprint
+    assert meta_q4.settings_fingerprint == meta_q4_exact.settings_fingerprint
+    assert meta_q4.settings_fingerprint != meta_default.settings_fingerprint
+    assert meta_q4.settings_fingerprint != meta_nv.settings_fingerprint
+    same_report = compare_runs(meta_q4.to_dict(), meta_q4_exact.to_dict())
+    assert exit_code(same_report) == 0
+    diff_report = compare_runs(meta_q4.to_dict(), meta_nv.to_dict())
+    assert diff_report["checks"]["settings_fingerprint"]["status"] == "different"
+    assert exit_code(diff_report) == 1
