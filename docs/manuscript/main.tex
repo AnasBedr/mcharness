@@ -39,9 +39,10 @@
 \definecolor{linegray}{HTML}{D8D8D4}
 \definecolor{wallblue}{HTML}{1B6CA8}
 \definecolor{wallteal}{HTML}{1F8F82}
+\definecolor{codecmd}{HTML}{1B7A43}
 \definecolor{codecomment}{HTML}{5C6B73}
 \definecolor{codeflag}{HTML}{0B5563}
-\definecolor{codestr}{HTML}{2A7F62}
+\definecolor{codestr}{HTML}{7A5C12}
 \definecolor{hlyellow}{HTML}{FFF176}
 \definecolor{ring5bg}{HTML}{F8F9FB}
 \definecolor{ring4bg}{HTML}{F2F5F8}
@@ -91,7 +92,7 @@
   morestring=[b]",
   stringstyle=\color{codestr},
   keywords=[1]{mcharness,python3},
-  keywordstyle=[1]\color{mitred}\bfseries,
+  keywordstyle=[1]\color{codecmd}\bfseries,
   keywords=[2]{verify-isolation,run,check-export,export-traces,mcharness.trace_summary,mcharness.compare_runs},
   keywordstyle=[2]\color{wallblue}\bfseries,
   keywords=[3]{--backend,--name,--tier,--workdir,--with-proxy,--upstream,--cache,--cache-tag,--trace-out,--meta-out,--base-url,--format,--out,-m},
@@ -189,18 +190,18 @@ Quantitative evaluation of foundation models has expanded from standardized sing
   \textbf{Dataset-Tier, Host, and Egress Policy}\\[2pt]
   \scriptsize
   $\bullet$ Tiers: synthetic, open-access, credentialed\\
-  $\bullet$ Credentialed runs enforce institutional compute-node checks, zero external egress, and \texttt{0600} file modes\\
-  $\bullet$ Blocks external multimodal media URLs and HTTP \texttt{3xx} redirects
+  $\bullet$ Credentialed runs enforce institutional compute-node checks, zero external egress, and 0600 file modes\\
+  $\bullet$ Blocks external multimodal media URLs and HTTP 3xx redirects
 };
 \node[walltag, anchor=south west] (w2tag) at ($(w2.north west)+(0.12,0.04)$) {WALL 2: Tier and Egress Policy};
 
 \node[box, text width=6.7cm, anchor=north west] (w3) at (8.4,-0.75) {
   \textbf{Out-of-Sandbox Host Interception Proxy}\\[2pt]
   \scriptsize
-  $\bullet$ OpenAI HTTP over owner-only (\texttt{0600}) UDS\\
+  $\bullet$ OpenAI HTTP over owner-only (0600) UDS\\
   $\bullet$ Per-turn stop, intercept, tool-gate, and shadow-referee hooks\\
   $\bullet$ SHA-256 disk replay cache and multi-upstream route dispatch\\
-  $\bullet$ Captures token IDs and top-$k$ logprobs; strips unrequested fields
+  $\bullet$ Captures token IDs and top-k logprobs; strips unrequested fields
 };
 \node[walltag, anchor=south west] (w3tag) at ($(w3.north west)+(0.12,0.04)$) {WALL 3: Host Interception Proxy};
 
@@ -219,7 +220,7 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \node[box, text width=6.7cm, anchor=north west] (w4) at (8.4,-4.95) {
   \textbf{Token-ID Rendering and Observer Stealth}\\[2pt]
   \scriptsize
-  $\bullet$ Disjoint structural control IDs (\texttt{128000} to \texttt{128016}) versus UTF-8 byte text IDs (\texttt{256} to \texttt{511}); append-only prefix check\\
+  $\bullet$ Disjoint structural control IDs (128000 to 128016) versus UTF-8 byte text IDs (256 to 511); append-only prefix check\\
   $\bullet$ Scrubs 14 evaluation and API-key environment prefixes and blocks 10 observer-leak prompt phrases\\
   $\bullet$ Composable shadow, pre-action gate, defer, and blind-swarm protocols
 };
@@ -230,21 +231,21 @@ Quantitative evaluation of foundation models has expanded from standardized sing
   \textbf{Provenance Fingerprinting, Temporal Freeze Gate, PHI Export Scanner, and Ecosystem Bridges}\\[2pt]
   \scriptsize
   $\bullet$ Deterministic SHA-256 configuration fingerprint, container digest, offline provenance diffing, and transport trace summary\\
-  $\bullet$ Dual-timestamp temporal freeze check ($\text{charttime} \le t$ and $\text{storetime} \le t$) before prompt construction\\
+  $\bullet$ Dual-timestamp temporal freeze check (charttime $\le$ t and storetime $\le$ t) before prompt construction\\
   $\bullet$ Strict JSON/JSONL export gate blocking duplicate keys, 19 PHI keys, clinical ID patterns, note headers, and per-patient rows\\
-  $\bullet$ Native sandbox and rollout export bridges to \texttt{Inspect AI}, \texttt{ControlArena}, and \texttt{prime-rl}
+  $\bullet$ Native sandbox and rollout export bridges to Inspect AI, ControlArena, and prime-rl
 };
 \node[walltag, anchor=south west] (w5tag) at ($(w5.north west)+(0.12,0.04)$) {WALL 5: Provenance, Export Gate, and Bridges};
 
 % Background outer frame fitted cleanly around all components
 \begin{scope}[on background layer]
-  \node[draw=inkdark, line width=1pt, rounded corners=5pt, fill=panelbg, inner sep=9pt, fit=(hdr) (w2tag) (w3) (w1) (w4) (w5)] (host) {};
+  \node[draw=inkdark, line width=1pt, rounded corners=5pt, fill=white, inner sep=9pt, fit=(hdr) (w2tag) (w3) (w1) (w4) (w5)] (host) {};
 \end{scope}
 
 % Clean non-overlapping arrows
 \draw[arr] ($(w2.south)+(0.3,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {fail-closed launch guard} ($(w1tag.north -| w2.south)+(0.3,0.04)$);
 \draw[arr] (w2.east) -- node[above, font=\sffamily\scriptsize, text=inkdark] {policy} (w3.west |- w2.east);
-\draw[udsarr] (w1.east) -- ($(w1.east)+(0.75,0)$) -- node[midway, sloped, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {\texttt{0600} UDS} ($(w1.east)+(0.75,3.25)$) -- ($(w3.west |- w1.east)+(0,3.25)$);
+\draw[udsarr] (w1.east) -- ($(w1.east)+(0.75,0)$) -- node[midway, sloped, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {0600 UDS} ($(w1.east)+(0.75,3.25)$) -- ($(w3.west |- w1.east)+(0,3.25)$);
 \draw[arr] ($(w4.north)+(1.5,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {hooks + token IDs} ($(w3.south -| w4.north)+(1.5,0)$);
 \draw[dasharr] ($(w1.south)+(1.2,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {metadata} ($(w5tag.north -| w1.south)+(1.2,0.04)$);
 \draw[dasharr] ($(w4.south)+(0.5,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {immutable traces} ($(w5.north -| w4.south)+(0.5,0.02)$);
@@ -315,7 +316,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 \node[exposebox, text width=3.55cm, anchor=east] (ea3) at (7.42, 3.16) {
   \textbf{Open Host Network \& URLs}\\
-  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Direct sockets, media URLs, \texttt{3xx}}
+  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Direct sockets, media URLs, 3xx}
 };
 \node[exposebox, text width=3.55cm, anchor=east] (ea4) at (7.42, 1.56) {
   \textbf{Raw Cohort \& Future EHR}\\
@@ -351,14 +352,14 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 % Crown ring badges (centered horizontally inside each annulus top)
 \node[ringpill] at (0, -0.95) {W5: Freeze \& PHI Gate};
 \node[ringpill] at (0, -1.59) {W4: Token \& Stealth};
-\node[ringpill] at (0, -2.23) {W3: \texttt{0600} UDS Proxy};
+\node[ringpill] at (0, -2.23) {W3: 0600 UDS Proxy};
 \node[ringpill] at (0, -2.87) {W2: Tier \& Egress};
 \node[ringpill] at (0, -3.51) {W1: OS Sandbox};
 
 % Left side: 5 threat / leak cards + broken (dashed) arrows stopped at exact concentric ring
 \node[threatcard, text width=3.12cm, anchor=west] (t5) at (-7.68, -1.75) {
   \textbf{Future EHR \& PHI Leak}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}$\text{storetime}>t$, 19 PHI keys}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}storetime > t, 19 PHI keys}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t4) at (-7.68, -3.25) {
   \textbf{Tag Spoof \& Audit Cues}\\
@@ -370,7 +371,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t2) at (-7.68, -6.25) {
   \textbf{Off-ORCD \& Media SSRF}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Wrong host, remote URL, \texttt{3xx}}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Wrong host, remote URL, 3xx}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t1) at (-7.68, -7.75) {
   \textbf{Network \& Host Escape}\\
@@ -399,7 +400,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 % Right side: 3 sanctioned targets + unbroken (solid) gate-mediated arrows
 \node[safecard, draw=wallblue!75, text width=2.95cm, anchor=east] (s_host) at (7.68, -2.20) {
   \textbf{Host Cache \& Traces}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}\texttt{0700} dir, \texttt{0600} SHA-256 cache,\\out-of-band token logprobs}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}0700 dir, 0600 SHA-256 cache,\\out-of-band token logprobs}
 };
 \node[safecard, draw=wallblue, text width=2.95cm, anchor=east] (s_llm) at (7.68, -4.75) {
   \textbf{Approved Model Server}\\
@@ -407,7 +408,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 \node[safecard, draw=wallteal!85, text width=2.95cm, anchor=east] (s_exp) at (7.68, -7.30) {
   \textbf{Verified Safe Exports}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}PHI-free JSON/JSONL, SHA-256\\digest, \texttt{Inspect AI} \& \texttt{prime-rl}}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}PHI-free JSON/JSONL, SHA-256\\digest, Inspect AI \& prime-rl}
 };
 
 % Gate ports along mediated horizontal UDS channel (r1..r4 at angle 0) and outer gates
@@ -420,7 +421,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 
 % Unbroken (solid) mediated arrows with clean non-crossing labels
 \draw[bidirblue] ($(C)+(0:0.92cm)$) -- (s_llm.west);
-\node[flowlbl, text=wallblue] at (3.92, -5.02) {\texttt{0600} UDS};
+\node[flowlbl, text=wallblue] at (3.92, -5.02) {0600 UDS};
 \draw[solidblue] ($(C)+(32:2.84cm)$) -- (3.85, -2.20) -- (s_host.west);
 \node[flowlbl, text=wallblue] at (3.76, -1.94) {strips logprobs};
 \draw[solidteal] ($(C)+(-30:4.12cm)$) -- (4.05, -7.30) -- (s_exp.west);
