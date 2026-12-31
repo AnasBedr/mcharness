@@ -39,10 +39,13 @@
 \definecolor{linegray}{HTML}{D8D8D4}
 \definecolor{wallblue}{HTML}{1B6CA8}
 \definecolor{wallteal}{HTML}{1F8F82}
+\definecolor{codecomment}{HTML}{5C6B73}
+\definecolor{codeflag}{HTML}{0B5563}
+\definecolor{codestr}{HTML}{2A7F62}
 
 \lstdefinestyle{mcharnesscode}{
   backgroundcolor=\color{panelbg},
-  basicstyle=\ttfamily\footnotesize,
+  basicstyle=\ttfamily\footnotesize\color{inkdark},
   frame=single,
   rulecolor=\color{linegray},
   framesep=6pt,
@@ -54,7 +57,18 @@
   keepspaces=true,
   showstringspaces=false,
   upquote=true,
-  literate={--}{{-\kern0pt-}}2
+  alsoletter={-,.,_},
+  morecomment=[l]{\#},
+  commentstyle=\color{codecomment},
+  morestring=[b]',
+  morestring=[b]",
+  stringstyle=\color{codestr},
+  keywords=[1]{mcharness,python3},
+  keywordstyle=[1]\color{mitred}\bfseries,
+  keywords=[2]{verify-isolation,run,check-export,export-traces,mcharness.trace_summary,mcharness.compare_runs},
+  keywordstyle=[2]\color{wallblue}\bfseries,
+  keywords=[3]{--backend,--name,--tier,--workdir,--with-proxy,--upstream,--cache,--cache-tag,--trace-out,--meta-out,--base-url,--format,--out,-m},
+  keywordstyle=[3]\color{codeflag}
 }
 \lstset{style=mcharnesscode}
 \renewcommand{\lstlistingname}{Code block}
