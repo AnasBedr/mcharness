@@ -9,7 +9,7 @@ abstract: >-
   Apptainer, Linux Bubblewrap, Docker, and local workstations.
 type: software
 version: 0.1.0
-date-released: 2026-12-31
+date-released: 2027-01-01
 license: MIT
 repository-code: "https://github.com/criticaldata/mcharness"
 url: "https://criticaldata.github.io/mcharness/"
@@ -74,8 +74,8 @@ preferred-citation:
   title: >-
     McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for
     Reproducible Large Language Model and Agent Evaluation
-  year: 2026
-  month: 12
+  year: 2027
+  month: 1
   journal: "Valency Hub / MIT Critical Data"
   url: "https://github.com/criticaldata/mcharness/blob/main/docs/manuscript/main.pdf"
   authors:
