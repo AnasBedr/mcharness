@@ -28,34 +28,37 @@ See [Architecture](https://github.com/criticaldata/mcharness/blob/main/docs/arch
 
 ## Installation
 
-`mcharness` is published on [PyPI](https://pypi.org/project/mcharness/) and requires **Python 3.10+** with **zero runtime dependencies**:
+`mcharness` is published on [PyPI](https://pypi.org/project/mcharness/) and requires **Python 3.10+** with **zero runtime dependencies**. Methods are ordered from most common to least common for wrapping external benchmarks across HPC clusters, CI runners, and local workstations:
 
 ```bash
-# Preferred: run immediately via uvx (zero persistent install)
+# 1. Preferred — instant zero-install CLI wrapper without touching your benchmark's venv (uvx)
 uvx mcharness version
 uvx mcharness verify-isolation --backend subprocess
 
-# PyPI (pip / uv / pipx)
+# 2. Inside an existing Python benchmark venv, CI runner, or HPC wheel overlay (PyPI / pip)
 pip install mcharness
-# or: uv tool install mcharness
-# or: pipx install mcharness
 
-# Homebrew (macOS / Linux via MIT Critical Data tap)
-brew install criticaldata/tap/mcharness
-
-# Inside a Conda / Mamba environment (conda-forge recipe submitted in conda-forge/staged-recipes#36468)
+# 3. Inside a Conda / Mamba environment on academic HPC clusters or clinical ML workstations
+#    (conda-forge feedstock PR open: https://github.com/conda-forge/staged-recipes/pull/36468)
 conda create -n mcharness python=3.12 pip -y && conda activate mcharness
 pip install mcharness
+
+# 4. Persistent isolated global CLI on Linux workstations or laptops (uv tool / pipx)
+uv tool install mcharness
+# or: pipx install mcharness
+
+# 5. Homebrew on macOS Apple Silicon for local synthetic or open-access runs
+brew install criticaldata/tap/mcharness
 ```
 
-Optional integrations:
+Optional integrations (for Python environments):
 
 ```bash
 pip install "mcharness[inspect]"     # Inspect AI + ControlArena (@sandboxenv(name="mcharness"))
 pip install "mcharness[renderers]"   # Prime Intellect token-ID renderers
 ```
 
-Development / editable install from source:
+6. From source (contributors, security audits, or running the full test suite):
 
 ```bash
 git clone https://github.com/criticaldata/mcharness.git
