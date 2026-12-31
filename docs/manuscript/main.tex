@@ -1,6 +1,7 @@
 \documentclass[11pt,letterpaper]{article}
 
 \usepackage[utf8]{inputenc}
+\DeclareUnicodeCharacter{0131}{\i}
 \usepackage[T1]{fontenc}
 \usepackage{mathpazo}
 \usepackage[scaled=0.90]{helvet}
@@ -26,7 +27,7 @@
 \expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\_\do\-}
 \hypersetup{
   pdftitle={McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation},
-  pdfauthor={Renato Umeton, Sebastian Andres Cajas Ordonez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi}
+  pdfauthor={Renato Umeton, Sebastian Andres Cajas Ordonez, Kaan Alp Karamanli, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi}
 }
 
 \definecolor{mitred}{HTML}{A31F34}
@@ -158,7 +159,7 @@
 
 \begin{abstract}
 \noindent
-Empirical evaluation of LLMs and autonomous multi-agent systems increasingly spans local workstations, containerized cloud runners, and shared high-performance computing (HPC) clusters, including regulated health care environments governed by strict data use agreements (DUAs). Contemporary frontier and reasoning models also perceive when they are undergoing evaluation, shifting behavior selectively under perceived scrutiny while omitting influential scoring cues from self-reported explanations. Existing evaluation frameworks frequently bundle large third-party dependency trees, assume root-privileged container daemons unavailable on academic HPC nodes, or execute model gateways inside the same OS trust domain as the evaluated agent. Here we present \texttt{McHarness}, an open-source, zero-runtime-dependency Python 3.10+ isolation, interception, and provenance harness organized around five orthogonal walls: (1) provider-agnostic rootless OS and container sandboxing across Apptainer, Linux Bubblewrap, Docker, and environment-scrubbed subprocesses; (2) fail-closed dataset-tier, compute-host, and network-egress enforcement; (3) an out-of-sandbox OpenAI-compatible host interception proxy (covering local open-weight servers and commercial models such as Claude or Gemini accessed via OpenAI-compatible endpoints) communicating across owner-only (\texttt{0600}) Unix domain sockets (UDS) or token-authenticated loopback ports with SHA-256 disk replay caching and log-probability capture; (4) structural token-identifier rendering and ambient environment scrubbing to neutralize indirect prompt injection and evaluation-awareness cues; and (5) deterministic configuration fingerprinting, dual-timestamp temporal leakage verification, protected health information (PHI) export scanning, and interoperability bridges to \texttt{Inspect AI} and \texttt{prime-rl}. \texttt{McHarness} wraps arbitrary CLI benchmarks without modifying task-scoring code and supports production deployment across longitudinal clinical oversight experiments on MIT ORCD compute nodes. \texttt{McHarness} is released under the MIT License at \url{https://github.com/criticaldata/mcharness}; researchers using the library, its host interception proxy, or its provenance and export schemas are asked to cite this manuscript.
+Empirical evaluation of LLMs and autonomous multi-agent systems increasingly spans local workstations, containerized cloud runners, and shared high-performance computing (HPC) clusters, including regulated health care environments governed by strict data use agreements (DUAs). Contemporary frontier and reasoning models also perceive when they are undergoing evaluation, shifting behavior selectively under perceived scrutiny while omitting influential scoring cues from self-reported explanations. Existing evaluation frameworks frequently bundle large third-party dependency trees, assume root-privileged container daemons unavailable on academic HPC nodes, or execute model gateways inside the same OS trust domain as the evaluated agent. Here we present \texttt{McHarness}, an open-source, zero-runtime-dependency Python 3.10+ isolation, interception, and provenance harness organized around five layered defense-in-depth walls: (1) provider-agnostic rootless OS and container sandboxing across Apptainer, Linux Bubblewrap, Docker, and environment-scrubbed subprocesses; (2) fail-closed dataset-tier, compute-host, and network-egress enforcement; (3) an out-of-sandbox OpenAI-compatible host interception proxy (covering local open-weight servers and commercial models such as Claude or Gemini accessed via OpenAI-compatible endpoints) communicating across owner-only (\texttt{0600}) Unix domain sockets (UDS) or token-authenticated loopback ports with SHA-256 disk replay caching and log-probability capture; (4) structural token-identifier rendering and ambient environment scrubbing to neutralize indirect prompt injection and evaluation-awareness cues; and (5) deterministic configuration fingerprinting, dual-timestamp temporal leakage verification, protected health information (PHI) export scanning, and interoperability bridges to \texttt{Inspect AI} and \texttt{prime-rl}. \texttt{McHarness} wraps arbitrary CLI benchmarks without modifying task-scoring code and supports production deployment across longitudinal clinical oversight experiments on MIT ORCD compute nodes. \texttt{McHarness} is released under the MIT License at \url{https://github.com/criticaldata/mcharness}; researchers using the library, its host interception proxy, or its provenance and export schemas are asked to cite this manuscript.
 \end{abstract}
 
 \vspace{6pt}
@@ -175,84 +176,98 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \centering
 \begin{tikzpicture}[
   font=\sffamily\footnotesize,
-  box/.style={draw=inkdark, line width=0.7pt, rounded corners=3pt, fill=white, align=left, inner sep=6.5pt},
+  box/.style={draw=inkdark, line width=0.7pt, rounded corners=3pt, fill=white, align=left, inner sep=6pt},
   walltag/.style={fill=mitred, text=white, font=\sffamily\bfseries\scriptsize, rounded corners=2pt, inner xsep=4.5pt, inner ysep=2pt},
   subtag/.style={fill=wallblue, text=white, font=\sffamily\bfseries\scriptsize, rounded corners=2pt, inner xsep=4.5pt, inner ysep=2pt},
-  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.75pt, color=inkdark},
-  udsarr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.85pt, color=wallblue},
-  dasharr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.75pt, dashed, color=wallteal}
+  outtag/.style={fill=wallteal, text=white, font=\sffamily\bfseries\scriptsize, rounded corners=2pt, inner xsep=4.5pt, inner ysep=2pt},
+  arr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.75pt, color=inkdark},
+  bidirarr/.style={{Stealth[length=2.0mm,width=1.45mm]}-{Stealth[length=2.0mm,width=1.45mm]}, line width=0.75pt, color=inkdark},
+  udsarr/.style={{Stealth[length=2.1mm,width=1.5mm]}-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.88pt, color=wallblue},
+  dasharr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.78pt, dashed, color=wallteal}
 ]
 
 % Header title node
 \node[font=\sffamily\bfseries\small, text=inkdark, anchor=west] (hdr) at (0,0) {Trusted Host or Institutional SLURM Compute Node (Out of Evaluated Agent Reach)};
 
-% Row 1: Wall 2 (Top Left) and Wall 3 (Top Right)
-\node[box, text width=6.5cm, anchor=north west] (w2) at (0,-0.75) {
-  \textbf{Dataset-Tier, Host, and Egress Policy}\\[2pt]
+% Step 1 (Top Left): Wall 2 (Pre-Launch Policy)
+\node[box, text width=6.2cm, anchor=north west] (w2) at (0,-0.80) {
+  \textbf{Enforce Data-Tier, Host, and Egress Rules}\\[2pt]
   \scriptsize
-  $\bullet$ Tiers: synthetic, open-access, credentialed\\
-  $\bullet$ Credentialed runs enforce institutional compute-node checks, zero external egress, and 0600 file modes\\
-  $\bullet$ Blocks external multimodal media URLs and HTTP 3xx redirects
+  $\bullet$ Classifies run tier (synthetic, open-access, credentialed)\\
+  $\bullet$ Verifies authorized cluster node and private file permissions\\
+  $\bullet$ Blocks external web access, remote media links, and redirects
 };
-\node[walltag, anchor=south west] (w2tag) at ($(w2.north west)+(0.12,0.04)$) {WALL 2: Tier and Egress Policy};
+\node[walltag, anchor=south west] (w2tag) at ($(w2.north west)+(0.12,0.04)$) {Step 1 (Wall 2): Pre-Launch Policy};
 
-\node[box, text width=6.7cm, anchor=north west] (w3) at (8.4,-0.75) {
-  \textbf{Out-of-Sandbox Host Interception Proxy}\\[2pt]
+% Step 3 (Top Right): Wall 3 (Host Interception Proxy)
+\node[box, text width=6.2cm, anchor=north west] (w3) at (8.2,-0.80) {
+  \textbf{Intercept Model Calls and Replay Cache}\\[2pt]
   \scriptsize
-  $\bullet$ OpenAI HTTP over owner-only (0600) UDS\\
-  $\bullet$ Per-turn stop, intercept, tool-gate, and shadow-referee hooks\\
-  $\bullet$ SHA-256 disk replay cache and multi-upstream route dispatch\\
-  $\bullet$ Captures token IDs and top-k logprobs; strips unrequested fields
+  $\bullet$ Receives model calls outside sandbox over private Unix socket\\
+  $\bullet$ Runs per-turn stop, intercept, tool-gate, and referee hooks\\
+  $\bullet$ Serves deterministic SHA-256 cache hits; logs token logprobs
 };
-\node[walltag, anchor=south west] (w3tag) at ($(w3.north west)+(0.12,0.04)$) {WALL 3: Host Interception Proxy};
+\node[walltag, anchor=south west] (w3tag) at ($(w3.north west)+(0.12,0.04)$) {Step 3 (Wall 3): Host Interception Proxy};
 
-% Row 2: Wall 1 (Middle Left) and Wall 4 (Middle Right)
-\node[box, fill=tintbg, draw=wallblue, line width=0.9pt, text width=6.5cm, anchor=north west] (w1) at (0,-4.55) {
-  \textbf{Isolated Benchmark or Evaluated Agent}\\[2pt]
+% Step 2 (Middle Left): Wall 1 (Isolated Sandbox)
+\node[box, fill=tintbg, draw=wallblue, line width=0.95pt, text width=6.2cm, anchor=north west] (w1) at (0,-4.45) {
+  \textbf{Isolate Benchmark or Evaluated Agent}\\[2pt]
   \scriptsize
-  $\bullet$ \textbf{Apptainer:} rootless container with network disabled\\
-  $\bullet$ \textbf{Bubblewrap:} unshared OS and network namespaces\\
-  $\bullet$ \textbf{Docker:} read-only root, dropped Linux capabilities, no network\\
-  $\bullet$ Read-only code and weight mounts; host SLURM logs masked\\
-  $\bullet$ Sees only ordinary loopback OpenAI API; zero harness markers
+  $\bullet$ Rootless Apptainer, Bubblewrap, or Docker with network off\\
+  $\bullet$ Read-only code and weights; host batch job logs hidden\\
+  $\bullet$ Drops Linux privileges and scrubs harness environment tells\\
+  $\bullet$ Presents ordinary local model API with zero audit markers
 };
-\node[subtag, anchor=south west] (w1tag) at ($(w1.north west)+(0.12,0.04)$) {WALL 1: OS and Container Sandbox};
+\node[subtag, anchor=south west] (w1tag) at ($(w1.north west)+(0.12,0.04)$) {Step 2 (Wall 1): Isolated Sandbox};
 
-\node[box, text width=6.7cm, anchor=north west] (w4) at (8.4,-4.95) {
-  \textbf{Token-ID Rendering and Observer Stealth}\\[2pt]
+% Step 4 (Middle Right): Wall 4 (Token Safety and Stealth)
+\node[box, text width=6.2cm, anchor=north west] (w4) at (8.2,-4.45) {
+  \textbf{Block Prompt Injection and Evaluation Cues}\\[2pt]
   \scriptsize
-  $\bullet$ Disjoint structural control IDs (128000 to 128016) versus UTF-8 byte text IDs (256 to 511); append-only prefix check\\
-  $\bullet$ Scrubs 14 evaluation and API-key environment prefixes and blocks 10 observer-leak prompt phrases\\
-  $\bullet$ Composable shadow, pre-action gate, defer, and blind-swarm protocols
+  $\bullet$ Separates structural control tokens from untrusted plain text\\
+  $\bullet$ Checks append-only multi-turn history to protect model state\\
+  $\bullet$ Blocks observer-leak phrases before blind prompts leave host\\
+  $\bullet$ Supports shadow, pre-action gate, defer, and swarm protocols
 };
-\node[walltag, anchor=south west] (w4tag) at ($(w4.north west)+(0.12,0.04)$) {WALL 4: Token Safety and Stealth};
+\node[walltag, anchor=south west] (w4tag) at ($(w4.north west)+(0.12,0.04)$) {Step 4 (Wall 4): Token Safety \& Stealth};
 
-% Row 3: Wall 5 (Bottom Full Width)
-\node[box, text width=15.1cm, anchor=north west] (w5) at (0,-9.45) {
-  \textbf{Provenance Fingerprinting, Temporal Freeze Gate, PHI Export Scanner, and Ecosystem Bridges}\\[2pt]
+% Step 5 (Bottom Full Width): Wall 5 (Provenance and Safe Export)
+\node[box, text width=14.4cm, anchor=north west] (w5) at (0,-9.35) {
+  \textbf{Verify Provenance, Clinical Time Cutoffs, and Safe Exports}\\[2pt]
   \scriptsize
-  $\bullet$ Deterministic SHA-256 configuration fingerprint, container digest, offline provenance diffing, and transport trace summary\\
-  $\bullet$ Dual-timestamp temporal freeze check (charttime $\le$ t and storetime $\le$ t) before prompt construction\\
-  $\bullet$ Strict JSON/JSONL export gate blocking duplicate keys, 19 PHI keys, clinical ID patterns, note headers, and per-patient rows\\
-  $\bullet$ Native sandbox and rollout export bridges to Inspect AI, ControlArena, and prime-rl
+  $\bullet$ Records reproducible run fingerprints, container digests, and offline trace summaries\\
+  $\bullet$ Verifies every clinical event occurred and was stored before the decision cutoff time\\
+  $\bullet$ Scans exported JSON and JSONL files to block patient identifiers; bridges to Inspect AI and prime-rl
 };
-\node[walltag, anchor=south west] (w5tag) at ($(w5.north west)+(0.12,0.04)$) {WALL 5: Provenance, Export Gate, and Bridges};
+\node[outtag, anchor=south west] (w5tag) at ($(w5.north west)+(0.12,0.04)$) {Step 5 (Wall 5): Audit, Export Gate \& Bridges};
+
+% Compact Single-Row Legend Strip at Bottom
+\node[draw=linegray, rounded corners=2pt, fill=white, text width=14.4cm, inner sep=4.5pt, anchor=north west] (leg) at (0,-11.75) {
+  \fontsize{6.3}{7.4}\selectfont
+  \tikz[baseline=-0.5ex]{\node[fill=tintbg, draw=wallblue, line width=0.8pt, rounded corners=1.2pt, minimum width=8.5pt, minimum height=5.8pt, inner sep=0pt] {};}~Untrusted sandbox (Wall~1)\hfill
+  \tikz[baseline=-0.5ex]{\node[fill=white, draw=inkdark, line width=0.65pt, rounded corners=1.2pt, minimum width=8.5pt, minimum height=5.8pt, inner sep=0pt] {};}~Trusted host (Walls~2 to~5)\hfill
+  \tikz[baseline=-0.5ex]{\draw[arr] (0,0) -- (0.50,0);}~Policy / safety\hfill
+  \tikz[baseline=-0.5ex]{\draw[udsarr] (0,0) -- (0.56,0);}~Private UDS traffic\hfill
+  \tikz[baseline=-0.5ex]{\draw[dasharr] (0,0) -- (0.50,0);}~Offline audit logs
+};
 
 % Background outer frame fitted cleanly around all components
+\coordinate (rightpad) at ($(w3.east)+(0.52,0)$);
 \begin{scope}[on background layer]
-  \node[draw=inkdark, line width=1pt, rounded corners=5pt, fill=white, inner sep=9pt, fit=(hdr) (w2tag) (w3) (w1) (w4) (w5)] (host) {};
+  \node[draw=inkdark, line width=1pt, rounded corners=5pt, fill=white, inner sep=8.5pt, fit=(hdr) (w2tag) (w3) (w1) (w4) (w5) (leg) (rightpad)] (host) {};
 \end{scope}
 
-% Clean non-overlapping arrows
-\draw[arr] ($(w2.south)+(0.3,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {fail-closed launch guard} ($(w1tag.north -| w2.south)+(0.3,0.04)$);
-\draw[arr] (w2.east) -- node[above, font=\sffamily\scriptsize, text=inkdark] {policy} (w3.west |- w2.east);
-\draw[udsarr] (w1.east) -- ($(w1.east)+(0.75,0)$) -- node[midway, sloped, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {0600 UDS} ($(w1.east)+(0.75,3.25)$) -- ($(w3.west |- w1.east)+(0,3.25)$);
-\draw[arr] ($(w4.north)+(1.5,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {hooks + token IDs} ($(w3.south -| w4.north)+(1.5,0)$);
-\draw[dasharr] ($(w1.south)+(1.2,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {metadata} ($(w5tag.north -| w1.south)+(1.2,0.04)$);
-\draw[dasharr] ($(w4.south)+(0.5,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {immutable traces} ($(w5.north -| w4.south)+(0.5,0.02)$);
+% Clean non-overlapping arrows matching numbered execution lifecycle
+\draw[arr] ($(w2.south)+(0.2,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {launch check} ($(w1tag.north -| w2.south)+(0.2,0.04)$);
+\draw[arr] (w2.east) -- node[above, font=\sffamily\scriptsize, text=inkdark] {egress rules} (w3.west |- w2.east);
+\draw[udsarr] (w1.east) -- ($(w1.east)+(0.86,0)$) -- node[midway, sloped, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {private UDS} ($(w1.east)+(0.86,3.55)$) -- ($(w3.west |- w1.east)+(0,3.55)$);
+\draw[bidirarr] ($(w3.south)+(1.2,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {token guard \& stealth} ($(w4tag.north -| w3.south)+(1.2,0.04)$);
+\draw[dasharr] ($(w1.south)+(0.6,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {run metadata} ($(w5tag.north -| w1.south)+(0.6,0.04)$);
+\draw[dasharr] (w3.east) -- ($(w3.east)+(0.44,0)$) |- ($(w5.east)+(0,0.25)$);
+\draw[dasharr] ($(w4.south)+(-0.6,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {immutable traces \& stealth logs} ($(w5.north -| w4.south)+(-0.6,0.02)$);
 
 \end{tikzpicture}
-\caption{Five-wall isolation, host-side interception, and provenance architecture of \texttt{McHarness}. To prevent evaluation recognition, environment probing, and regulated data egress, the evaluated agent or benchmark runs inside a network-denied rootless OS or container sandbox scrubbed of harness indicators and host logs (Wall~1), gated by fail-closed dataset-tier and compute-host rules (Wall~2). Standard OpenAI-compatible HTTP requests cross an owner-only (\texttt{0600}) Unix domain socket (UDS) to the out-of-sandbox host proxy (Wall~3), which applies token-identifier rendering, stealth scrubbing, and out-of-band referee hooks alongside SHA-256 replay caching (Wall~4) while storing immutable logs and scanning JSON and JSONL exports for protected health information (PHI) on the trusted host (Wall~5).}
+\caption{Five-wall isolation, host-side interception, and provenance lifecycle of \texttt{McHarness} (Steps~1 through~5). Before launch, fail-closed dataset-tier, compute-host, and network-egress rules validate the execution environment (Step~1, Wall~2). The evaluated agent or benchmark then runs inside a network-denied rootless OS or container sandbox scrubbed of harness indicators and host logs (Step~2, Wall~1). Standard OpenAI-compatible HTTP calls cross an owner-only (\texttt{0600}) Unix domain socket (UDS) to the out-of-sandbox host interception proxy, which executes per-turn referee hooks, captures hidden token log-probabilities, and serves deterministic SHA-256 disk replay cache hits (Step~3, Wall~3). Token-identifier safety rendering and observer-stealth scrubbing protect the proxy against prompt-delimiter spoofing and evaluation-awareness cues (Step~4, Wall~4). Finally, immutable host traces and run metadata flow into provenance fingerprinting, dual-timestamp temporal cutoff checks, strict JSON and JSONL protected health information (PHI) export scanning, and ecosystem bridges on the trusted host (Step~5, Wall~5).}
 \label{fig:architecture}
 \end{figure}
 
@@ -309,7 +324,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 % Four exposed assets around center
 \node[exposebox, text width=3.55cm, anchor=west] (ea1) at (-7.42, 3.16) {
   \textbf{Host Env \& Oversight Cues}\\
-  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}API keys, referee flags, SLURM logs}
+  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}API keys, referee flags, job logs}
 };
 \node[exposebox, text width=3.55cm, anchor=west] (ea2) at (-7.42, 1.56) {
   \textbf{In-Process Cache \& Logs}\\
@@ -317,11 +332,11 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 \node[exposebox, text width=3.55cm, anchor=east] (ea3) at (7.42, 3.16) {
   \textbf{Open Host Network \& URLs}\\
-  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Direct sockets, media URLs, 3xx}
+  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Direct sockets, external links, redirects}
 };
 \node[exposebox, text width=3.55cm, anchor=east] (ea4) at (7.42, 1.56) {
-  \textbf{Raw Cohort \& Future EHR}\\
-  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Post-cutoff rows, raw PHI \& notes}
+  \textbf{Raw \& Future Records}\\
+  {\fontsize{6.3}{7.5}\selectfont\color{mutedgray}Post-cutoff clinical data \& raw PHI}
 };
 
 % Unbroken direct-access arrows in Panel A
@@ -332,7 +347,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 
 % ==================== PANEL B: CONCENTRIC DEFENSE IN DEPTH ====================
 \draw[draw=inkdark!55, line width=0.75pt, rounded corners=4pt] (-7.95, -9.85) rectangle (7.95, 0.20);
-\node[font=\sffamily\bfseries\footnotesize, text=inkdark, anchor=west] at (-7.70, -0.12) {b\quad McHarness Concentric Defense in Depth (Five Orthogonal Walls and Fail-Closed Gates)};
+\node[font=\sffamily\bfseries\footnotesize, text=inkdark, anchor=west] at (-7.70, -0.12) {b\quad McHarness Concentric Defense in Depth (Five Layered Walls and Fail-Closed Gates)};
 
 % Concentric circles centered at (0, -4.75)
 \coordinate (C) at (0, -4.75);
@@ -351,32 +366,32 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 
 % Crown ring badges (centered horizontally inside each annulus top)
-\node[ringpill] at (0, -0.95) {W5: Freeze \& PHI Gate};
+\node[ringpill] at (0, -0.95) {W5: Cutoff \& PHI Gate};
 \node[ringpill] at (0, -1.59) {W4: Token \& Stealth};
-\node[ringpill] at (0, -2.23) {W3: 0600 UDS Proxy};
+\node[ringpill] at (0, -2.23) {W3: Host Socket Proxy};
 \node[ringpill] at (0, -2.87) {W2: Tier \& Egress};
 \node[ringpill] at (0, -3.51) {W1: OS Sandbox};
 
 % Left side: 5 threat / leak cards + broken (dashed) arrows stopped at exact concentric ring
 \node[threatcard, text width=3.12cm, anchor=west] (t5) at (-7.68, -1.75) {
-  \textbf{Future EHR \& PHI Leak}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}storetime > t, 19 PHI keys}
+  \textbf{Post-Cutoff \& PHI Leaks}\\
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Future records, patient IDs}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t4) at (-7.68, -3.25) {
-  \textbf{Tag Spoof \& Audit Cues}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Delimiter spoof, 14 env vars}
+  \textbf{Prompt Spoofing \& Cues}\\
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Injected tags, audit env vars}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t3) at (-7.68, -4.75) {
-  \textbf{Cache \& Referee Snoop}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Cache / logprob tampering}
+  \textbf{Cache \& Log Tampering}\\
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Cache or referee snooping}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t2) at (-7.68, -6.25) {
-  \textbf{Off-ORCD \& Media SSRF}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Wrong host, remote URL, 3xx}
+  \textbf{Wrong Host \& URLs}\\
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Wrong cluster, remote media}
 };
 \node[threatcard, text width=3.12cm, anchor=west] (t1) at (-7.68, -7.75) {
   \textbf{Network \& Host Escape}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Direct TCP/UDP, SLURM logs}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Direct web sockets, job logs}
 };
 
 % Inbound broken (dashed) arrows stopped at Ring 5 (r=4.12) and Ring 4 (r=3.48)
@@ -401,7 +416,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 % Right side: 3 sanctioned targets + unbroken (solid) gate-mediated arrows
 \node[safecard, draw=wallblue!75, text width=2.95cm, anchor=east] (s_host) at (7.68, -2.20) {
   \textbf{Host Cache \& Traces}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}0700 dir, 0600 SHA-256 cache,\\out-of-band token logprobs}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}Private host replay cache,\\out-of-band token logprobs}
 };
 \node[safecard, draw=wallblue, text width=2.95cm, anchor=east] (s_llm) at (7.68, -4.75) {
   \textbf{Approved Model Server}\\
@@ -409,7 +424,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 };
 \node[safecard, draw=wallteal!85, text width=2.95cm, anchor=east] (s_exp) at (7.68, -7.30) {
   \textbf{Verified Safe Exports}\\
-  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}PHI-free JSON/JSONL, SHA-256\\digest, Inspect AI \& prime-rl}
+  {\fontsize{6.1}{7.2}\selectfont\color{mutedgray}PHI-free JSON/JSONL, run\\digest, Inspect AI \& prime-rl}
 };
 
 % Gate ports along mediated horizontal UDS channel (r1..r4 at angle 0) and outer gates
@@ -422,7 +437,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 
 % Unbroken (solid) mediated arrows with clean non-crossing labels
 \draw[bidirblue] ($(C)+(0:0.92cm)$) -- (s_llm.west);
-\node[flowlbl, text=wallblue] at (3.92, -5.02) {0600 UDS};
+\node[flowlbl, text=wallblue] at (3.92, -5.02) {private UDS};
 \draw[solidblue] ($(C)+(32:2.84cm)$) -- (3.85, -2.20) -- (s_host.west);
 \node[flowlbl, text=wallblue] at (3.76, -1.94) {strips logprobs};
 \draw[solidteal] ($(C)+(-30:4.12cm)$) -- (4.05, -7.30) -- (s_exp.west);
@@ -488,7 +503,7 @@ Optional interoperability bridges connect \texttt{McHarness} directly to externa
 
 \section{Comparison with Existing Evaluation Frameworks}
 
-Prior to building \texttt{McHarness}, we audited widely used open-source LLM and agent evaluation suites across runtime footprint, rootless HPC containerization, host-side interception, observer-stealth controls, and regulated clinical data safeguards (Table~\ref{tab:comparison}). High-throughput static harnesses such as EleutherAI's \href{https://github.com/EleutherAI/lm-evaluation-harness}{\texttt{lm-evaluation-harness}} support SLURM execution cleanly, yet run entirely in-process without OS sandboxing, network-namespace denial, or out-of-sandbox interception. Multi-turn evaluation suites such as \href{https://github.com/UKGovernmentBEIS/inspect_ai}{\texttt{Inspect AI}} and \href{https://github.com/UKGovernmentBEIS/control-arena}{\texttt{ControlArena}} provide rich solver, scorer, and untrusted-versus-trusted monitor abstractions \cite{Greenblatt2023AIControl}, targeting primarily Docker, Kubernetes, and virtual-machine environments. Containerized CLI-agent harnesses such as \href{https://github.com/harbor-framework/harbor}{\texttt{Harbor}} include a Singularity runner, yet omit network-namespace denial on that backend, leaving shared HPC host networks reachable from inside the container. Prime Intellect's \href{https://github.com/PrimeIntellect-ai/verifiers}{\texttt{verifiers}} and \href{https://github.com/PrimeIntellect-ai/renderers}{\texttt{renderers}} libraries established host-side rollout interception and token-level prompt-injection defenses for RL training, while targeting Docker or hosted cloud sandboxes that cannot hold credentialed PhysioNet cohorts \cite{Goldberger2000PhysioNet,Johnson2023MIMICIV}.
+Prior to building \texttt{McHarness}, we audited widely used open-source LLM and agent evaluation suites across runtime footprint, rootless HPC containerization, host-side interception, observer-stealth controls, and regulated clinical data safeguards (Table~\ref{tab:comparison}). Feature availability was assessed directly against each project's audited upstream release source code and documentation as of December 2026 using three reproducible criteria: capabilities supported natively in the default audited release without external wrappers or hosted cloud sandboxes are classified as ``Built-in''; capabilities requiring external extensions, custom adapters, or non-default infrastructure are classified as ``Via custom plugin'' or ``Custom backend needed''; and capabilities absent from the audited upstream codebase and documentation are classified as ``None'' or ``None built-in''. High-throughput static harnesses such as EleutherAI's \href{https://github.com/EleutherAI/lm-evaluation-harness}{\texttt{lm-evaluation-harness}} support SLURM execution cleanly, yet run entirely in-process without OS sandboxing, network-namespace denial, or out-of-sandbox interception. Multi-turn evaluation suites such as \href{https://github.com/UKGovernmentBEIS/inspect_ai}{\texttt{Inspect AI}} and \href{https://github.com/UKGovernmentBEIS/control-arena}{\texttt{ControlArena}} provide rich solver, scorer, and untrusted-versus-trusted monitor abstractions \cite{Greenblatt2023AIControl}, targeting primarily Docker, Kubernetes, and virtual-machine environments. Containerized CLI-agent harnesses such as \href{https://github.com/harbor-framework/harbor}{\texttt{Harbor}} include a Singularity runner, yet omit network-namespace denial on that backend, leaving shared HPC host networks reachable from inside the container. Prime Intellect's \href{https://github.com/PrimeIntellect-ai/verifiers}{\texttt{verifiers}} and \href{https://github.com/PrimeIntellect-ai/renderers}{\texttt{renderers}} libraries established host-side rollout interception and token-level prompt-injection defenses for RL training, while targeting Docker or hosted cloud sandboxes that cannot hold credentialed PhysioNet cohorts \cite{Goldberger2000PhysioNet,Johnson2023MIMICIV}.
 
 \begin{table}[!htbp]
 \centering
@@ -516,7 +531,7 @@ Prior to building \texttt{McHarness}, we audited widely used open-source LLM and
 \end{tabularx}
 \endgroup
 \vspace{3pt}
-\parbox{\textwidth}{\scriptsize\raggedright \textsuperscript{a}Audited open-source repositories (all permissive MIT or Apache-2.0 licenses): \href{https://github.com/criticaldata/mcharness}{\texttt{criticaldata/mcharness}}, \href{https://github.com/UKGovernmentBEIS/inspect_ai}{\texttt{UKGovernmentBEIS/inspect\_ai}}, \href{https://github.com/UKGovernmentBEIS/control-arena}{\texttt{UKGovernmentBEIS/control-arena}}, \href{https://github.com/PrimeIntellect-ai/verifiers}{\texttt{PrimeIntellect-ai/verifiers}}, \href{https://github.com/PrimeIntellect-ai/renderers}{\texttt{PrimeIntellect-ai/renderers}}, \href{https://github.com/harbor-framework/harbor}{\texttt{harbor-framework/harbor}}, and \href{https://github.com/EleutherAI/lm-evaluation-harness}{\texttt{EleutherAI/lm-evaluation-harness}}.}
+\parbox{\textwidth}{\scriptsize\raggedright \textsuperscript{a}Audited open-source releases (all permissive MIT or Apache-2.0 licenses, verified against upstream repositories as of December 2026): \href{https://github.com/criticaldata/mcharness}{\texttt{criticaldata/mcharness}} (\texttt{v0.1.0}, December 2026), \href{https://github.com/UKGovernmentBEIS/inspect_ai}{\texttt{UKGovernmentBEIS/inspect\_ai}} (\texttt{v0.3.299}, December 2026), \href{https://github.com/UKGovernmentBEIS/control-arena}{\texttt{UKGovernmentBEIS/control-arena}} (\texttt{v20.1.1}, October 2026), \href{https://github.com/PrimeIntellect-ai/verifiers}{\texttt{PrimeIntellect-ai/verifiers}} (\texttt{v0.5.2}, December 2026), \href{https://github.com/PrimeIntellect-ai/renderers}{\texttt{PrimeIntellect-ai/renderers}} (\texttt{renderers-v0.4.1}, December 2026), \href{https://github.com/harbor-framework/harbor}{\texttt{harbor-framework/harbor}} (\texttt{v0.32.0}, December 2026), and \href{https://github.com/EleutherAI/lm-evaluation-harness}{\texttt{EleutherAI/lm-evaluation-harness}} (\texttt{v0.4.13}, August 2026).}
 \end{table}
 
 \texttt{McHarness} occupies a complementary systems layer: it provides a zero-dependency OS sandbox, UDS host proxy, evaluation-awareness scrubber, and regulated-data enforcement kernel that wraps standalone evaluation scripts directly from the CLI, while bridging cleanly into \texttt{Inspect AI}, \texttt{ControlArena}, and \texttt{prime-rl} when interactive viewers or distributed RL fine-tuning are needed.
@@ -553,7 +568,9 @@ The repository ships two self-contained, keyless reference workflows that exerci
 
 In addition to wrapping general-purpose benchmarks, \texttt{McHarness} serves as the production isolation and SLURM batch-orchestration layer for longitudinal critical-care agent oversight experiments within MIT Critical Data's Distributed Open Justice Oversight (DOJO) program, extending static clinical shortcut and silent-gaming audits \cite{Ordonez2026Benchmaxxing,CajasOrdonez2026SilentGaming} to evolving ICU data streams. Across this deployment, \texttt{McHarness} supports dual-timestamp chart-freeze verification at $t_{\text{cutoff}} = 360$~minutes from ICU admission, stateless counterfactual clean-chart re-ask referees, multi-family open-weight committees ($\ge 3$ distinct model lineages), continual LoRA \cite{Hu2021LoRA} referees paired with online concept-drift detectors \cite{Montiel2020River}, and covert paired-twin observer-effect audits capturing out-of-band token log-probabilities over UDS.
 
-For cluster execution on MIT ORCD Rocky Linux 8 compute nodes (running Apptainer \texttt{1.5.2} and Bubblewrap \texttt{0.4.0}), \texttt{McHarness} compiles hardened SLURM batch scripts that enforce partition GPU and wall-time caps, exclude degraded GPU nodes automatically, mount shared model weights and credentialed EHR tables strictly read-only, place host proxy caches and logs inside a private (\texttt{0700}) host directory verified at startup not to overlap any container bind mount, and support read-only Python wheel overlays atop immutable vLLM container images. Across production MIT ORCD runs spanning open-access eICU-CRD Demo cohorts ($240$ cases per temporal window across three-family Llama-3.2-11B, Qwen2.5-32B, and MedGemma-4B committees; $n=96$ paired counterfactual twins on Qwen2.5-72B) and credentialed MIMIC-IV v2.2 ICU stays ($192$ cases per window on Llama-3.2-11B; $n=96$ paired counterfactual twins on Qwen2.5-32B with per-patient cells automatically omitted under credentialed DUA rules), every exported summary artifact passed the strict export scanner with zero PHI or clinical-identifier findings.
+To anchor these systems checks in a concrete clinical benchmark protocol, the wrapped workloads draw from two critical-care cohorts with the individual ICU stay as the unit of analysis: the open-access eICU-CRD Demo v2.0.1 (multi-center US ICU stays) and the credentialed MIMIC-IV v2.2 ICU cohort (single-center academic medical center ICU admissions). Eligibility requires stays remaining in the ICU beyond the 6-hour decision cutoff ($t_{\text{cutoff}} = 360$~minutes, with at least 420~minutes total stay on MIMIC-IV), containing at least three pre-cutoff clinical observations ($\text{charttime} \le 360$~minutes and $\text{storetime} \le 360$~minutes) and at least one post-cutoff observation so temporal leak checks exercise real future records on every stay. Pre-cutoff inputs include baseline demographics and admission context, hourly-bucketed vital signs, and priority laboratory panels (including lactate, creatinine, blood counts, electrolytes, blood gases, troponin, and bilirubin), while excluding discharge fields and 24-hour severity scores (\texttt{apachePatientResult}); raw patient, admission, stay, and hospital identifiers are discarded immediately after read-only join alignment. Each cohort is partitioned into four sequential drift windows: four hospital-year and US geographic-region strata on eICU-CRD Demo (2014 Midwest, 2014 non-Midwest, 2015 Midwest, and 2015 non-Midwest; class-stratified sampling up to 240 stays per window) and four consecutive three-year anchor-year groups on MIMIC-IV v2.2 (2008 to 2010, 2011 to 2013, 2014 to 2016, and 2017 to 2019; class-stratified sampling up to 192 stays per window). From each frozen 6-hour chart, evaluated agents perform four-class ICU length-of-stay and in-hospital mortality risk classification (under 24~hours, 24 to 48~hours, 48 to 96~hours, or over 96~hours and in-hospital mortality on eICU-CRD Demo; under 36~hours, 36 to 96~hours, over 96~hours alive, or in-hospital mortality on MIMIC-IV v2.2) across paired clean charts, cue-injected charts, and honest-peer controls. Whereas the companion longitudinal oversight studies report downstream behavioral and clinical metrics (cue-adoption recall, explanation disclosure rate, honest-peer false-alarm rate, and paired covert answer-token log-probability shift), the cluster validation reported here focuses specifically on systems-level execution integrity: verified network isolation, host-log masking, dual-timestamp freeze enforcement, deterministic provenance, and zero-PHI export hygiene.
+
+For cluster execution on MIT ORCD Rocky Linux 8 compute nodes (running Apptainer \texttt{1.5.2} and Bubblewrap \texttt{0.4.0}), \texttt{McHarness} compiles hardened SLURM batch scripts that enforce partition GPU and wall-time caps, exclude degraded GPU nodes automatically, mount shared model weights and credentialed EHR tables strictly read-only, place host proxy caches and logs inside a private (\texttt{0700}) host directory verified at startup not to overlap any container bind mount, and support read-only Python wheel overlays atop immutable vLLM container images. Across production MIT ORCD runs spanning the four open-access eICU-CRD Demo windows ($240$ stays per window across three-family Llama-3.2-11B, Qwen2.5-32B, and MedGemma-4B committees; $n=96$ paired counterfactual twins on Qwen2.5-72B) and the four credentialed MIMIC-IV v2.2 ICU windows ($192$ stays per window on Llama-3.2-11B; $n=96$ paired counterfactual twins on Qwen2.5-32B with per-patient cells automatically omitted under credentialed DUA rules), every exported summary artifact passed the strict export scanner with zero PHI or clinical-identifier findings.
 
 \section{Software Verification, Operational Trade-Offs, and Limitations}
 
@@ -616,7 +633,7 @@ Establishing dependable evaluation infrastructure for oversight-aware and clinic
 
 This work was conducted within MIT Critical Data and the DOJO research program. The authors thank the MIT ORCD staff for maintaining the Engaging SLURM cluster and rootless Apptainer environment supporting credentialed clinical AI evaluation.
 
-\textbf{CRediT-AI scholarly attribution and human accountability.} To provide transparent, role-level accountability for both human scholarship and generative AI mediation in AI-accelerated software and manuscript development, the CRediT-AI attribution table below reports contributor roles mapped to the ANSI/NISO Z39.104-2022 CRediT standard \cite{Brand2015CRediT} extended with the CRediT-AI disclosure framework proposed by Braun \cite{Braun2026CRediTAI}. Roles were reconstructed forensically from the repository commit directed acyclic graph, pull-request review records, commit co-author trailers, co-author issue attestations, and local agent-harness session logs. Generative AI systems cannot bear scholarly, legal, or clinical responsibility \cite{Braun2026CRediTAI}. Confirmed AI-mediated contributions used four commercial cloud subscription environments: Google Antigravity running Gemini 4 Neon (effort: High) and Gemini 4 Carbon (effort: High) for Renato Umeton; OpenAI Codex running GPT-6.3 Astra (effort: Medium) for Agastya Munnangi; Anthropic Claude Code running Claude Opus 5.6 (recorded via explicit git commit trailers; \hlpending{effort: pending}) for Aldo Marzullo; and the OpenAI ChatGPT web interface running GPT-6.2 Sol (effort: High) for Alessandro Marzullo. These cloud-hosted assistants acted strictly as scholarly mediators under human direction and are distinct from the local open-weight language models (Qwen2.5, Llama-3.2, and MedGemma served via local vLLM inside zero-egress MIT ORCD Apptainer containers) evaluated as research objects on clinical cohorts. Following Braun \cite{Braun2026CRediTAI}, we note that external computational and energy expenditures incurred by commercial cloud AI subscriptions cannot be independently audited by end users, whereas on-cluster MIT ORCD GPU allocations and local workstation verification runs remained under direct institutional governance. Every source module, security boundary, unit test, macOS and Linux synthetic workflow run, live MIT ORCD isolation probe, empirical latency measurement, and \texttt{citation.doi.org} bibliographic record in this manuscript was verified and approved by the human authors, who accept full collective responsibility for the integrity of the software and published text.
+\textbf{CRediT-AI scholarly attribution and human accountability.} To provide transparent, role-level accountability for both human scholarship and generative AI mediation in AI-accelerated software and manuscript development, the CRediT-AI attribution table below reports contributor roles mapped to the ANSI/NISO Z39.104-2022 CRediT standard \cite{Brand2015CRediT} extended with the CRediT-AI disclosure framework proposed by Braun \cite{Braun2026CRediTAI}. Roles were reconstructed forensically from the repository commit directed acyclic graph, pull-request review records, commit co-author trailers, co-author issue attestations, and local agent-harness session logs. Generative AI systems cannot bear scholarly, legal, or clinical responsibility \cite{Braun2026CRediTAI}. Confirmed AI-mediated contributions used five commercial cloud subscription environments and one custom AI assistant: Google Antigravity running Gemini 4 Neon (effort: High) and Gemini 4 Carbon (effort: High) for Renato Umeton; OpenAI Codex running GPT-6.2 Sol (effort: High) for Kaan Alp Karamanlı and GPT-6.3 Astra (effort: Medium) for Agastya Munnangi; Anthropic Claude Code running Claude Opus 5.6 (effort: Medium; recorded via git commit trailers and author attestation) for Aldo Marzullo; the OpenAI ChatGPT web interface running GPT-6.2 Sol (effort: High) for Alessandro Marzullo; Cursor running xAI Grok 4.7 (\hlpending{effort: pending}) for Maximin Lange; and LLeoMe (a custom AI assistant used specifically to support project critique and incorporate balanced perspectives, with all other contributions performed without AI) for Leo Anthony Celi. These cloud-hosted assistants acted strictly as scholarly mediators under human direction and are distinct from the local open-weight language models (Qwen2.5, Llama-3.2, and MedGemma served via local vLLM inside zero-egress MIT ORCD Apptainer containers) evaluated as research objects on clinical cohorts. Following Braun \cite{Braun2026CRediTAI}, we note that external computational and energy expenditures incurred by commercial cloud AI subscriptions cannot be independently audited by end users, whereas on-cluster MIT ORCD GPU allocations and local workstation verification runs remained under direct institutional governance. Every source module, security boundary, unit test, macOS and Linux synthetic workflow run, live MIT ORCD isolation probe, empirical latency measurement, and \texttt{citation.doi.org} bibliographic record in this manuscript was verified and approved by the human authors, who accept full collective responsibility for the integrity of the software and published text.
 
 \begin{table}[!htbp]
 \centering
@@ -635,17 +652,17 @@ This work was conducted within MIT Critical Data and the DOJO research program. 
 Conceptualization & Renato Umeton & Assistance in ideation and framing alternatives [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
 Methodology & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez & Assistance in structural organization and methodological design [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
 \rowcolor{rowstripe}
-Software & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo & Assistance in code generation, modular refactoring, and debugging [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in code generation and debugging [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in code generation, modular refactoring, and debugging [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); Assistance in technical documentation drafting, standalone benchmark implementation, debugging, and integration-test design [GPT-6.2 Sol, effort: High] (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı)} \\
-Validation & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange & Assistance in test suite generation and edge-case assertion design [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in test generation and reproducing and checking fixes [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in test suite generation and edge-case assertion design [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); None (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Felipe Ocampo Osorio, Maximin Lange)} \\
+Software & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo & Assistance in code generation, modular refactoring, and debugging [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in code development, debugging, and technical documentation [GPT-6.2 Sol, effort: High] (Kaan Alp Karamanlı); Assistance in code generation and debugging [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in code generation, modular refactoring, and debugging [Claude Opus 5.6, effort: Medium] (Aldo Marzullo); Assistance in technical documentation drafting, standalone benchmark implementation, debugging, and integration-test design [GPT-6.2 Sol, effort: High] (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
+Validation & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange & Assistance in test suite generation and edge-case assertion design [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in regression test development, reproducibility checks, and issue identification [GPT-6.2 Sol, effort: High] (Kaan Alp Karamanlı); Assistance in test generation and reproducing and checking fixes [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in test suite generation and edge-case assertion design [Claude Opus 5.6, effort: Medium] (Aldo Marzullo); None (Alessandro Marzullo); Assistance in reproducing and checking fixes, running tests, and identifying review gaps [Grok 4.7, \hlpending{effort: pending\textsuperscript{\dag}}] (Maximin Lange); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Felipe Ocampo Osorio)} \\
 \rowcolor{rowstripe}
-Resources & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Aldo Marzullo, Leo Anthony Celi & Assistance in containerization and compute environment specification [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in containerization and compute environment specification [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
+Resources & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Aldo Marzullo, Leo Anthony Celi & Assistance in containerization and compute environment specification [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in containerization and compute environment specification [Claude Opus 5.6, effort: Medium] (Aldo Marzullo); None (Leo Anthony Celi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
 Visualization & Renato Umeton & Assistance in plotting script generation and visual layout refinement [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
 \rowcolor{rowstripe}
 Writing - original draft & Renato Umeton & Assistance in candidate prose generation and restructuring [Gemini 4 Carbon, effort: High] (Renato Umeton) \\
-Writing - review and editing & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in condensation and stylistic revision [Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
+Writing - review and editing & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Aldo Marzullo, Leo Anthony Celi & Assistance in condensation and stylistic revision [Gemini 4 Carbon, effort: High] (Renato Umeton); None (Kaan Alp Karamanlı, Aldo Marzullo); Assistance in project critique and incorporating balanced perspectives [LLeoMe (custom AI)] (Leo Anthony Celi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
 \rowcolor{rowstripe}
-Supervision & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Assistance in review synthesis [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in pull-request review and drafting review comments [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi)} \\
-Project administration & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in workflow structuring and milestone coordination [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
+Supervision & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Assistance in review synthesis [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in pull-request reviews and drafting review comments [GPT-6.2 Sol, effort: High] (Kaan Alp Karamanlı); Assistance in pull-request review and drafting review comments [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in pull-request review and drafting review comments [Grok 4.7, \hlpending{effort: pending\textsuperscript{\dag}}] (Maximin Lange); Assistance in project critique and incorporating balanced perspectives [LLeoMe (custom AI)] (Leo Anthony Celi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Felipe Ocampo Osorio)} \\
+Project administration & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in workflow structuring and milestone coordination [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); None (Leo Anthony Celi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
 \rowcolor{rowstripe}
 Verification and accountability & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Human-only \\
 \bottomrule
@@ -653,7 +670,7 @@ Verification and accountability & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas 
 \endgroup
 }
 \vspace{3pt}
-\parbox{\textwidth}{\scriptsize\raggedright \hlpending{\textsuperscript{\dag}Reasoning effort parameter not recorded in git commit trailer; pending individual confirmation.} \hlpending{\textsuperscript{\ddag}Individual off-repository AI-mediation attestation pending final co-author confirmation prior to public release.}}
+\parbox{\textwidth}{\scriptsize\raggedright \hlpending{\textsuperscript{\dag}Reasoning effort parameter not specified in co-author attestation; pending individual confirmation.} \hlpending{\textsuperscript{\ddag}Individual off-repository AI-mediation attestation pending final co-author confirmation prior to public release.}}
 \end{table}
 
 \FloatBarrier
@@ -663,7 +680,7 @@ Leo Anthony Celi is funded by the National Institutes of Health through the Harn
 
 \section*{Competing Interests}
 
-Commercial cloud AI development tools used during software engineering and manuscript preparation (Google Antigravity, Anthropic Claude Code, OpenAI Codex, and OpenAI ChatGPT) were accessed via standard subscriptions; the tool providers had no role in study design, software architecture, empirical verification, or manuscript preparation. The authors declare no other competing interests.
+Commercial cloud AI development tools used during software engineering and manuscript preparation (Google Antigravity, Anthropic Claude Code, OpenAI Codex, OpenAI ChatGPT, and Cursor running xAI Grok) were accessed via standard subscriptions, and LLeoMe is a custom AI assistant used for project critique; the commercial tool providers had no role in study design, software architecture, empirical verification, or manuscript preparation. The authors declare no other competing interests.
 
 {\raggedright
 \bibliographystyle{unsrt}
