@@ -6,7 +6,10 @@ This directory contains the LaTeX source, `citation.doi.org`-verified BibTeX bib
 >
 > Renato Umeton\*, Sebastián Andrés Cajas Ordóñez\*, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, and Leo Anthony Celi\*.
 >
-> \*Correspondence and repository stewardship: `renato.umeton@stjude.org`, `sebasmos@mit.edu`, `lceli@mit.edu` (`https://github.com/criticaldata/mcharness`).
+> \*Correspondence and repository stewardship: `renato.umeton@stjude.org`, `sebasmos@mit.edu`, `lceli@mit.edu`
+>
+> **Code:** `https://github.com/criticaldata/mcharness`  
+> **Explainer:** `https://criticaldata.github.io/mcharness/`
 
 ## Building the PDF
 
