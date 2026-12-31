@@ -277,7 +277,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
   safecard/.style={draw=ringline, line width=0.65pt, rounded corners=2.5pt, fill=white, align=left, inner sep=4.5pt},
   threatcard/.style={draw=linegray, line width=0.6pt, rounded corners=2.5pt, fill=white, align=left, inner sep=4pt, font=\sffamily\scriptsize\raggedright},
   ringpill/.style={fill=white, fill opacity=0.94, text opacity=1, draw=ringline!55, line width=0.4pt, rounded corners=1.8pt, inner xsep=3pt, inner ysep=1.1pt, font=\sffamily\bfseries\fontsize{6.2}{7.2}\selectfont, text=inkdark},
-  flowlbl/.style={fill=panelbg, fill opacity=0.94, text opacity=1, inner xsep=2pt, inner ysep=0.8pt, rounded corners=1pt, font=\sffamily\bfseries\fontsize{5.8}{6.7}\selectfont},
+  flowlbl/.style={fill=white, fill opacity=0.95, text opacity=1, inner xsep=2pt, inner ysep=0.8pt, rounded corners=1pt, font=\sffamily\bfseries\fontsize{5.8}{6.7}\selectfont},
   gateport/.style={draw=wallblue, fill=white, line width=0.8pt, minimum width=3.6pt, minimum height=5.6pt, inner sep=0pt, rounded corners=0.7pt},
   directarr/.style={{Stealth[length=1.9mm,width=1.4mm]}-{Stealth[length=1.9mm,width=1.4mm]}, line width=0.8pt, color=mitred},
   solidblue/.style={-{Stealth[length=2.0mm,width=1.45mm]}, line width=0.85pt, color=wallblue},
@@ -288,11 +288,11 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 ]
 
 % ==================== PANEL A: UNISOLATED DIRECT PROBING ====================
-\draw[draw=inkdark!55, line width=0.75pt, rounded corners=4pt, fill=panelbg] (-7.95, 0.45) rectangle (7.95, 4.40);
+\draw[draw=inkdark!55, line width=0.75pt, rounded corners=4pt] (-7.95, 0.45) rectangle (7.95, 4.40);
 \node[font=\sffamily\bfseries\footnotesize, text=inkdark, anchor=west] at (-7.70, 4.10) {a\quad Direct In-Process Probing Without Isolation (Single Shared Host Trust Domain)};
 
 % Open shared-fate container zone
-\draw[draw=warnline, line width=0.65pt, densely dashed, rounded corners=3pt, fill=warnbg] (-7.65, 0.68) rectangle (7.65, 3.80);
+\draw[draw=warnline, line width=0.65pt, densely dashed, rounded corners=3pt] (-7.65, 0.68) rectangle (7.65, 3.80);
 \node[font=\sffamily\fontsize{6.3}{7.4}\selectfont, text=mitred, anchor=south] at (0, 0.72) {No kernel, filesystem, environment, or network boundary: evaluated workload touches every surrounding host resource};
 
 % Center unisolated agent/runner
@@ -327,7 +327,7 @@ To close these gaps in accordance with the Findable, Accessible, Interoperable, 
 \draw[directarr] ($(ua.east)+(0,-0.34)$) -- node[below, sloped, font=\sffamily\fontsize{6.0}{7}\selectfont, text=mitred] {touches PHI} (ea4.west);
 
 % ==================== PANEL B: CONCENTRIC DEFENSE IN DEPTH ====================
-\draw[draw=inkdark!55, line width=0.75pt, rounded corners=4pt, fill=panelbg] (-7.95, -9.85) rectangle (7.95, 0.20);
+\draw[draw=inkdark!55, line width=0.75pt, rounded corners=4pt] (-7.95, -9.85) rectangle (7.95, 0.20);
 \node[font=\sffamily\bfseries\footnotesize, text=inkdark, anchor=west] at (-7.70, -0.12) {b\quad McHarness Concentric Defense in Depth (Five Orthogonal Walls and Fail-Closed Gates)};
 
 % Concentric circles centered at (0, -4.75)
