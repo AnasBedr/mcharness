@@ -44,4 +44,4 @@ valency submit docs/manuscript --dry-run --pdf main.pdf --stale-pdf allow --json
 valency submit docs/manuscript --pdf main.pdf --stale-pdf allow --json --wait 90s
 ```
 
-Co-authors marked with a double-dagger footnote in Table 3 (CRediT-AI Attribution, in Acknowledgments) should confirm their individual off-repository AI-mediation disclosures (`None` or `Assistance in <purpose> [<Model Name> <Version>, effort: <Level>]`) prior to final public DOI minting on Valency Hub.
+Co-authors marked with a double-dagger footnote in the CRediT-AI attribution table in Acknowledgments should confirm their individual off-repository AI-mediation disclosures (`None` or `Assistance in <purpose> [<Model Name> <Version>, effort: <Level>]`) prior to final public DOI minting on Valency Hub.
