@@ -8,7 +8,7 @@
 [![Python 3.10+](https://img.shields.io/pypi/pyversions/mcharness.svg)](https://pypi.org/project/mcharness/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/criticaldata/mcharness/blob/main/LICENSE)
 
-**MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI interception, and reproducible configuration for LLM and clinical AI benchmarks.**
+**MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI-compatible interception, and reproducible configuration for LLM and clinical AI benchmarks.**
 
 Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** LLM evaluation, agent harness, or sensitive-data benchmark across **HPC SLURM + Apptainer**, Linux **Bubblewrap (`bwrap`)**, **Docker**, and local workstations/Apple Silicon—with [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) included as a full production worked example.
 
