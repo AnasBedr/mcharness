@@ -78,8 +78,8 @@ def build_answers(
         },
         {
             "given_names": "Kaan Alp",
-            "family_name": "Kara",
-            "affiliations": [{"name": "Massachusetts Institute of Technology", "country": "US"}],
+            "family_name": "Karamanlı",
+            "affiliations": [{"name": "King's College London", "country": "GB"}],
         },
         {
             "given_names": "Agastya",
