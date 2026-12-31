@@ -499,7 +499,7 @@ mcharness check-export ./host_audit/trace_sum.json</pre>
 <!-- SCENE 03 -->
 <section class="scene" id="s3" data-short="Unix-socket proxy" aria-labelledby="s3-h">
   <h2 id="s3-h"><span class="secno">03</span>Out-of-sandbox interception</h2>
-  <p class="lead">A container with no network interface still needs to query an authorized local model server. McHarness bridges standard OpenAI HTTP calls across an owner-only Unix domain socket into the host proxy.</p>
+  <p class="lead">A container with no network interface still needs to query an authorized model server. Whereas OS sandboxing, environment scrubbing, and export gates are provider-agnostic across Claude, Gemini, OpenAI, and open-weight models, Wall 3 bridges OpenAI-compatible chat-completions HTTP traffic across an owner-only Unix domain socket into the host proxy (with native Anthropic <code>/v1/messages</code> wire support tracked in <a href="https://github.com/criticaldata/mcharness/issues/45" target="_blank" rel="noopener">Issue #45</a>).</p>
   <figure class="figure" id="fig3" aria-labelledby="fig3-cap">
   <div class="fig">
     <svg viewBox="0 0 830 330" role="img" aria-label="Packet flow from an isolated container through the loopback socket bridge and a 0600 Unix domain socket into host proxy hooks, SHA-256 disk cache, and local vLLM server.">
