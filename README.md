@@ -4,7 +4,7 @@
 
 # mcharness
 
-[![PyPI version](https://img.shields.io/pypi/v/mcharness.svg)](https://pypi.org/project/mcharness/)
+[![PyPI version](https://img.shields.io/pypi/v/mcharness.svg?color=2ea44f)](https://pypi.org/project/mcharness/)
 [![Python 3.10+](https://img.shields.io/pypi/pyversions/mcharness.svg)](https://pypi.org/project/mcharness/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/criticaldata/mcharness/blob/main/LICENSE)
 

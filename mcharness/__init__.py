@@ -44,7 +44,7 @@ from mcharness.renderer import ChannelItem, InjectionSafeRenderer, RenderedTurn
 from mcharness.runner import build_generic_profile, run_command_isolated
 from mcharness.sandbox import SandboxExecResult, SandboxRunner
 
-__version__ = "0.1.0.post1"
+__version__ = "0.1.0.post2"
 
 __all__ = [
     "__version__",
