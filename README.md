@@ -4,6 +4,10 @@
 
 # mcharness
 
+[![PyPI version](https://img.shields.io/pypi/v/mcharness.svg)](https://pypi.org/project/mcharness/)
+[![Python 3.10+](https://img.shields.io/pypi/pyversions/mcharness.svg)](https://pypi.org/project/mcharness/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI interception, and reproducible configuration for LLM and clinical AI benchmarks.**
 
 Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** LLM evaluation, agent harness, or sensitive-data benchmark across **HPC SLURM + Apptainer**, Linux **Bubblewrap (`bwrap`)**, **Docker**, and local workstations/Apple Silicon—with [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) included as a full production worked example.
@@ -22,18 +26,50 @@ See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster 
 
 ---
 
-## Quick Start (Any Project)
+## Installation
 
-See the [end-to-end guide](docs/end-to-end-guide.md) for a complete, step-by-step evaluation workflow.
+`mcharness` is published on [PyPI](https://pypi.org/project/mcharness/) and requires **Python 3.10+** with **zero runtime dependencies**:
+
+```bash
+# PyPI (pip)
+pip install mcharness
+
+# Run immediately without a persistent install (uvx)
+uvx mcharness version
+uvx mcharness verify-isolation --backend subprocess
+
+# Isolated global CLI install (uv tool or pipx)
+uv tool install mcharness
+# or: pipx install mcharness
+
+# Inside a Conda / Mamba environment (staged conda-forge recipe in packaging/conda-forge/meta.yaml)
+conda create -n mcharness python=3.12 pip -y && conda activate mcharness
+pip install mcharness
+```
+
+Optional integrations:
+
+```bash
+pip install "mcharness[inspect]"     # Inspect AI + ControlArena (@sandboxenv(name="mcharness"))
+pip install "mcharness[renderers]"   # Prime Intellect token-ID renderers
+```
+
+Development / editable install from source:
 
 ```bash
 git clone https://github.com/criticaldata/mcharness.git
 cd mcharness
 pip install -e ".[dev]"
+pytest                               # ultrafast offline test suite (>95% branch + line coverage)
+```
 
-# Run the ultrafast test suite (>95% branch + line coverage)
-pytest
+---
 
+## Quick Start (Any Project)
+
+See the [end-to-end guide](docs/end-to-end-guide.md) for a complete, step-by-step evaluation workflow.
+
+```bash
 # 1. Check available sandboxes and run a live isolation probe
 mcharness list-backends
 mcharness verify-isolation --backend subprocess
@@ -61,15 +97,8 @@ mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --tier open_access --
 mcharness check-export work/summary.json
 mcharness export-traces work/traces.jsonl --format prime-rl --out work/prime_rl.jsonl
 
-# 6. Run the self-contained, keyless Python quickstart example
+# 6. From a source checkout, run the self-contained, keyless Python quickstart example
 python3 examples/quickstart_generic.py
-```
-
-Optional extras:
-
-```bash
-pip install -e ".[inspect]"     # Inspect AI + ControlArena (@sandboxenv(name="mcharness"))
-pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 ```
 
 ---

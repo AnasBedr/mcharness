@@ -3,9 +3,8 @@ class Mcharness < Formula
 
   desc "Zero-dependency five-wall isolation, host interception, and provenance harness for LLM evaluation"
   homepage "https://criticaldata.github.io/mcharness/"
-  # After PyPI publishes v0.1.0, update url to PyPI sdist and sha256 to its exact digest.
-  url "https://github.com/criticaldata/mcharness/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "REPLACE_WITH_PUBLISHED_SDIST_SHA256"
+  url "https://files.pythonhosted.org/packages/2b/55/de2760a8bb0118cc7d6206a69a7b952eb6ce37d0d533f1560c816a506267/mcharness-0.1.0.tar.gz"
+  sha256 "765835a427b71f77a7f405f9100b3fae559dd034d5add7280abee115beabe5e9"
   license "MIT"
 
   depends_on "python@3.12"

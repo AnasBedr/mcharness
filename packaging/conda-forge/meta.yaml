@@ -6,10 +6,8 @@ package:
   version: {{ version }}
 
 source:
-  # After PyPI publishes v0.1.0, switch url to PyPI sdist and update sha256:
-  # url: https://pypi.org/packages/source/{{ name[0] }}/{{ name }}/mcharness-{{ version }}.tar.gz
-  url: https://github.com/criticaldata/mcharness/archive/refs/tags/v{{ version }}.tar.gz
-  sha256: REPLACE_WITH_PUBLISHED_SDIST_SHA256
+  url: https://files.pythonhosted.org/packages/2b/55/de2760a8bb0118cc7d6206a69a7b952eb6ce37d0d533f1560c816a506267/mcharness-{{ version }}.tar.gz
+  sha256: 765835a427b71f77a7f405f9100b3fae559dd034d5add7280abee115beabe5e9
 
 build:
   noarch: python
