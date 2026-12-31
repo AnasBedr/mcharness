@@ -1,0 +1,118 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Registry target (testpypi or pypi)"
+        required: true
+        default: "testpypi"
+        type: choice
+        options:
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build, lint, test, and verification tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+          python -m pip install -e ".[dev]"
+
+      - name: Run ruff and full pytest coverage gate
+        run: |
+          ruff check .
+          pytest
+
+      - name: Build source distribution and wheel
+        run: python -m build --outdir dist/
+
+      - name: Verify distributions with twine and enforce no-manuscript rule
+        run: |
+          twine check --strict dist/*
+          python - <<'PY'
+          import glob, tarfile, zipfile
+
+          sdists = glob.glob("dist/*.tar.gz")
+          wheels = glob.glob("dist/*.whl")
+          assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              bad = [m for m in tf.getnames() if "manuscript" in m.lower() or m.endswith(".pdf")]
+              assert not bad, f"Manuscript artifacts leaked into sdist: {bad}"
+
+          with zipfile.ZipFile(wheels[0], "r") as zf:
+              bad = [m for m in zf.namelist() if "manuscript" in m.lower() or m.endswith(".pdf")]
+              assert not bad, f"Manuscript artifacts leaked into wheel: {bad}"
+
+          print("Verified sdist and wheel: 0 manuscript artifacts.")
+          PY
+
+      - name: Smoke-test wheel in a clean zero-dependency virtual environment
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --no-deps dist/*.whl
+          /tmp/wheel-smoke/bin/mcharness version
+          /tmp/wheel-smoke/bin/mcharness list-backends
+          /tmp/wheel-smoke/bin/mcharness verify-isolation --backend subprocess
+
+      - name: Upload verified build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-testpypi:
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/mcharness
+    permissions:
+      id-token: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to TestPyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/mcharness
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

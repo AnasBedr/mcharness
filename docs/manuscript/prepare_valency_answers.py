@@ -78,8 +78,8 @@ def build_answers(
         },
         {
             "given_names": "Kaan Alp",
-            "family_name": "Kara",
-            "affiliations": [{"name": "Massachusetts Institute of Technology", "country": "US"}],
+            "family_name": "Karamanlı",
+            "affiliations": [{"name": "King's College London", "country": "GB"}],
         },
         {
             "given_names": "Agastya",
@@ -236,6 +236,8 @@ def build_answers(
     )
     claude_roles = match_roles(["Software", "Validation", "Resources"])
     openai_roles = match_roles(["Software", "Validation", "Supervision"])
+    grok_roles = match_roles(["Validation", "Supervision"])
+    lleome_roles = match_roles(["Writing - review and editing", "Supervision"])
 
     templates = ref.get("machine_templates", []) or []
 
@@ -296,14 +298,26 @@ def build_answers(
             build_ai_entry(
                 ["claude code", "claude", "anthropic"],
                 ["opus"],
-                "Claude Code (Claude Opus 5.6)",
+                "Claude Code (Claude Opus 5.6, effort: Medium)",
                 claude_roles,
             ),
             build_ai_entry(
                 ["codex", "chatgpt", "openai"],
                 ["gpt", "6"],
-                "OpenAI Codex & ChatGPT (GPT-6.3 Astra, effort: Medium; GPT-6.2 Sol, effort: High)",
+                "OpenAI Codex & ChatGPT (GPT-6.2 Sol, effort: High; GPT-6.3 Astra, effort: Medium)",
                 openai_roles,
+            ),
+            build_ai_entry(
+                ["cursor", "grok", "xai"],
+                ["grok"],
+                "Cursor (xAI Grok 4.7)",
+                grok_roles,
+            ),
+            build_ai_entry(
+                ["custom", "other"],
+                ["custom"],
+                "LLeoMe (custom AI assistant for project critique)",
+                lleome_roles,
             ),
         ):
             tid = str(entry["template_id"])

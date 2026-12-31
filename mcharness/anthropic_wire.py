@@ -12,6 +12,17 @@ from collections.abc import Mapping
 from typing import Any
 
 DEFAULT_VERSION = "2023-06-01"
+_SSE_EVENTS = frozenset(
+    {
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+        "ping",
+    }
+)
 
 
 def reported_tokens(usage: Any, field: str) -> int | None:
@@ -77,13 +88,15 @@ def parse_stream(raw: bytes) -> dict[str, Any]:
                 raise ValueError("Invalid Anthropic SSE event")
             if event_name == "error" or stopped:
                 raise ValueError("Anthropic SSE error or event after message_stop")
+            if event_name not in _SSE_EVENTS:
+                raise ValueError(f"Unsupported Anthropic SSE event: {event_name}")
             if event_name == "message_start":
                 if message is not None:
                     raise ValueError("Duplicate Anthropic message_start")
                 message = event.get("message")
                 result = message_output(message)
                 if result["text"]:
-                    text.append(result["text"])
+                    text.extend((result["text"], "\n"))
                 if isinstance(message.get("usage"), dict):
                     usage.update(message["usage"])
             elif message is None and event_name != "ping":
@@ -101,10 +114,13 @@ def parse_stream(raw: bytes) -> dict[str, Any]:
                     raise ValueError("Anthropic SSE content event without open block")
                 if event_name == "content_block_stop":
                     open_blocks.remove(index)
+                    text.append("\n")
                     events.append(event)
                     event_name = None
                     continue
-                block = event.get("content_block", event.get("delta"))
+                block = event.get(
+                    "content_block" if event_name == "content_block_start" else "delta"
+                )
                 if not isinstance(block, dict):
                     raise ValueError("Invalid Anthropic SSE content block")
                 for key in ("text", "thinking", "name", "input", "partial_json"):
@@ -113,7 +129,7 @@ def parse_stream(raw: bytes) -> dict[str, Any]:
                         text.append(value if isinstance(value, str) else json.dumps(value))
             elif event_name == "message_delta":
                 if isinstance(event.get("usage"), dict):
-                    usage.update(event["usage"])
+                    usage.update({k: v for k, v in event["usage"].items() if v is not None})
             elif event_name == "message_stop":
                 if open_blocks:
                     raise ValueError("Anthropic SSE ended with unclosed content blocks")
@@ -122,6 +138,8 @@ def parse_stream(raw: bytes) -> dict[str, Any]:
             event_name = None
     if message is None or not stopped:
         raise ValueError("Incomplete Anthropic SSE response")
+    if text and text[-1] == "\n":
+        text.pop()  # drop only the final synthetic block separator
     return {
         # Join chunks without inserted whitespace: a policy keyword can span deltas.
         "text": "".join(text),

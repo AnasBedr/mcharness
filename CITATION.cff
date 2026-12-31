@@ -47,9 +47,9 @@ authors:
     given-names: "Sebastián Andrés"
     email: "sebasmos@mit.edu"
     affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
-  - family-names: Kara
+  - family-names: Karamanlı
     given-names: "Kaan Alp"
-    affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
+    affiliation: "King's College London, Institute of Psychiatry, Psychology & Neuroscience, Department of Psychosis Studies, London, United Kingdom"
   - family-names: Munnangi
     given-names: Agastya
     affiliation: "MIT Critical Data, Massachusetts Institute of Technology; Georgia State University"
@@ -87,9 +87,9 @@ preferred-citation:
       given-names: "Sebastián Andrés"
       email: "sebasmos@mit.edu"
       affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
-    - family-names: Kara
+    - family-names: Karamanlı
       given-names: "Kaan Alp"
-      affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
+      affiliation: "King's College London, Institute of Psychiatry, Psychology & Neuroscience, Department of Psychosis Studies, London, United Kingdom"
     - family-names: Munnangi
       given-names: Agastya
       affiliation: "MIT Critical Data, Massachusetts Institute of Technology; Georgia State University"

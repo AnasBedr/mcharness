@@ -1,10 +1,14 @@
 <p align="center">
-  <img src="assets/mcharness-architecture.gif" alt="mcharness isolation bedrock supporting judgemaxxing (active, solid) and planned MIT Critical Data projects (DOJO, AGORA, ModaLens, ShortKit-ML, PRIMED-AI, dashed white), with animated five-wall information flow." width="900">
+  <img src="https://raw.githubusercontent.com/criticaldata/mcharness/main/assets/mcharness-architecture.gif" alt="mcharness isolation bedrock supporting judgemaxxing (active, solid) and planned MIT Critical Data projects (DOJO, AGORA, ModaLens, ShortKit-ML, PRIMED-AI, dashed white), with animated five-wall information flow." width="900">
 </p>
 
 # mcharness
 
-**MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI interception, and reproducible configuration for LLM and clinical AI benchmarks.**
+[![PyPI version](https://img.shields.io/pypi/v/mcharness.svg?color=2ea44f)](https://pypi.org/project/mcharness/)
+[![Python 3.10+](https://img.shields.io/pypi/pyversions/mcharness.svg)](https://pypi.org/project/mcharness/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/criticaldata/mcharness/blob/main/LICENSE)
+
+**MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI-compatible interception, and reproducible configuration for LLM and clinical AI benchmarks.**
 
 Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** LLM evaluation, agent harness, or sensitive-data benchmark across **HPC SLURM + Apptainer**, Linux **Bubblewrap (`bwrap`)**, **Docker**, and local workstations/Apple Silicon—with [`criticaldata/judgemaxxing`](https://github.com/criticaldata/judgemaxxing) included as a full production worked example.
 
@@ -18,7 +22,50 @@ Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** L
 4. **Token-Level Injection & Observer-Stealth Isolation (`mcharness.renderer`, `mcharness.protocols`):** Structural `<|environment|>` / `<|return|>` token-ID rendering neutralizes prompt injection and guarantees append-only KV prefix reuse; environment scrubbing strips eval/referee tells so blind evaluations stay uncontaminated.
 5. **Unified Provenance, Gate 0 & Dual Export (`mcharness.provenance`, `mcharness.inspect_bridge`):** Deterministic settings fingerprints, Gate 0 temporal (`charttime <= t` AND `storetime <= t`) verification, PHI/ID & credentialed per-patient export scanning (`mcharness check-export`), offline provenance comparison and trace aggregation (`mcharness.compare_runs`, `mcharness.trace_summary`), and export to **Inspect AI** eval logs (`@sandboxenv(name="mcharness")`) or **`prime-rl`** rollout JSONL.
 
-See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](docs/mit-orcd-guide.md), the [Harness Comparison Table](docs/comparison.md), the [McHarness Manuscript (PDF)](docs/manuscript/main.pdf) ([LaTeX source](docs/manuscript/main.tex)), and the [Interactive Research & Architecture Explainer](https://criticaldata.github.io/mcharness/) ([HTML source](index.html)).
+See [Architecture](https://github.com/criticaldata/mcharness/blob/main/docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](https://github.com/criticaldata/mcharness/blob/main/docs/mit-orcd-guide.md), the [Harness Comparison Table](https://github.com/criticaldata/mcharness/blob/main/docs/comparison.md), the [McHarness Manuscript (PDF)](https://criticaldata.github.io/mcharness/docs/manuscript/main.pdf) ([LaTeX source](https://github.com/criticaldata/mcharness/blob/main/docs/manuscript/main.tex)), and the [Interactive Research & Architecture Explainer](https://criticaldata.github.io/mcharness/) ([HTML source](https://github.com/criticaldata/mcharness/blob/main/index.html)).
+
+---
+
+## Installation
+
+`mcharness` is published on [PyPI](https://pypi.org/project/mcharness/) and requires **Python 3.10+** with **zero runtime dependencies**. Methods are ordered from most common to least common for wrapping external benchmarks across HPC clusters, CI runners, and local workstations:
+
+```bash
+# 1. Preferred — instant zero-install CLI wrapper without touching your benchmark's venv (uvx)
+uvx mcharness version
+uvx mcharness verify-isolation --backend subprocess
+
+# 2. Inside an existing Python benchmark venv, CI runner, or HPC wheel overlay (PyPI / pip)
+pip install mcharness
+
+# 3. Inside a Conda / Mamba environment on academic HPC clusters or clinical ML workstations
+#    (conda-forge feedstock PR open: https://github.com/conda-forge/staged-recipes/pull/36468)
+conda create -n mcharness python=3.12 pip -y && conda activate mcharness
+pip install mcharness
+
+# 4. Persistent isolated global CLI on Linux workstations or laptops (uv tool / pipx)
+uv tool install mcharness
+# or: pipx install mcharness
+
+# 5. Homebrew on macOS Apple Silicon for local synthetic or open-access runs
+brew install criticaldata/tap/mcharness
+```
+
+Optional integrations (for Python environments):
+
+```bash
+pip install "mcharness[inspect]"     # Inspect AI + ControlArena (@sandboxenv(name="mcharness"))
+pip install "mcharness[renderers]"   # Prime Intellect token-ID renderers
+```
+
+6. From source (contributors, security audits, or running the full test suite):
+
+```bash
+git clone https://github.com/criticaldata/mcharness.git
+cd mcharness
+pip install -e ".[dev]"
+pytest                               # ultrafast offline test suite (>95% branch + line coverage)
+```
 
 ---
 
@@ -27,13 +74,6 @@ See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster 
 See the [end-to-end guide](docs/end-to-end-guide.md) for a complete, step-by-step evaluation workflow.
 
 ```bash
-git clone https://github.com/criticaldata/mcharness.git
-cd mcharness
-pip install -e ".[dev]"
-
-# Run the ultrafast test suite (>95% branch + line coverage)
-pytest
-
 # 1. Check available sandboxes and run a live isolation probe
 mcharness list-backends
 mcharness verify-isolation --backend subprocess
@@ -61,15 +101,8 @@ mcharness proxy-serve --upstream http://127.0.0.1:18000/v1 --tier open_access --
 mcharness check-export work/summary.json
 mcharness export-traces work/traces.jsonl --format prime-rl --out work/prime_rl.jsonl
 
-# 6. Run the self-contained, keyless Python quickstart example
+# 6. From a source checkout, run the self-contained, keyless Python quickstart example
 python3 examples/quickstart_generic.py
-```
-
-Optional extras:
-
-```bash
-pip install -e ".[inspect]"     # Inspect AI + ControlArena (@sandboxenv(name="mcharness"))
-pip install -e ".[renderers]"   # Prime Intellect token-ID renderers
 ```
 
 ---
@@ -183,7 +216,7 @@ mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
 
 If you use `McHarness`, its `HostInterceptionProxy`, its token-ID renderer, or its provenance and export verification schemas in your benchmarks, agent evaluations, clinical AI studies, or reinforcement-learning pipelines, please cite the `McHarness` manuscript ([PDF](docs/manuscript/main.pdf) · [LaTeX](docs/manuscript/main.tex) · [`CITATION.cff`](CITATION.cff)):
 
-> Umeton, R., Cajas Ordóñez, S. A., Kara, K. A., Munnangi, A., Marzullo, A., Marzullo, A., Ocampo Osorio, F., Lange, M., & Celi, L. A. (January 2027). *McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation*. Valency Hub / MIT Critical Data. https://github.com/criticaldata/mcharness
+> Umeton, R., Cajas Ordóñez, S. A., Karamanlı, K. A., Munnangi, A., Marzullo, A., Marzullo, A., Ocampo Osorio, F., Lange, M., & Celi, L. A. (January 2027). *McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation*. Valency Hub / MIT Critical Data. https://github.com/criticaldata/mcharness
 
 ```bibtex
 @misc{umeton2027mcharness,
@@ -191,7 +224,7 @@ If you use `McHarness`, its `HostInterceptionProxy`, its token-ID renderer, or i
                   Provenance Harness for Reproducible Large Language Model
                   and Agent Evaluation},
   author       = {Umeton, Renato and Cajas Ord{\'o}{\~n}ez, Sebasti{\'a}n Andr{\'e}s and
-                  Kara, Kaan Alp and Munnangi, Agastya and Marzullo, Aldo and
+                  Karamanl{\i}, Kaan Alp and Munnangi, Agastya and Marzullo, Aldo and
                   Marzullo, Alessandro and Ocampo Osorio, Felipe and
                   Lange, Maximin and Celi, Leo Anthony},
   year         = {2027},

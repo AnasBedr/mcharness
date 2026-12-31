@@ -4,7 +4,7 @@ This directory contains the LaTeX source, `citation.doi.org`-verified BibTeX bib
 
 > **McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation**
 >
-> Renato Umeton\*, Sebastián Andrés Cajas Ordóñez\*, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, and Leo Anthony Celi\*.
+> Renato Umeton\*, Sebastián Andrés Cajas Ordóñez\*, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, and Leo Anthony Celi\*.
 >
 > \*Correspondence and repository stewardship: `renato.umeton@stjude.org`, `sebasmos@mit.edu`, `lceli@mit.edu`
 >

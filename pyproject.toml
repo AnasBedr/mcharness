@@ -1,15 +1,57 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcharness"
-version = "0.1.0"
-description = "MIT Critical Data Harness: general-purpose deep benchmark isolation, host-side interception, and reproducible configuration for LLM and clinical AI evaluation."
+version = "0.1.0.post3"
+description = "Zero-dependency five-wall isolation, out-of-sandbox host interception, and provenance harness for reproducible LLM and agent evaluation."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
-authors = [{ name = "MIT Critical Data" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Renato Umeton", email = "renato.umeton@stjude.org" },
+    { name = "Sebastián Andrés Cajas Ordóñez", email = "sebasmos@mit.edu" },
+    { name = "Leo Anthony Celi", email = "lceli@mit.edu" },
+    { name = "MIT Critical Data" },
+]
+maintainers = [
+    { name = "Renato Umeton", email = "renato.umeton@stjude.org" },
+    { name = "Sebastián Andrés Cajas Ordóñez", email = "sebasmos@mit.edu" },
+    { name = "Leo Anthony Celi", email = "lceli@mit.edu" },
+]
+keywords = [
+    "llm",
+    "ai-agents",
+    "benchmark",
+    "evaluation",
+    "sandbox",
+    "apptainer",
+    "bubblewrap",
+    "interception-proxy",
+    "reproducibility",
+    "clinical-ai",
+    "hpc",
+    "slurm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
 dependencies = []
 
 [project.optional-dependencies]
@@ -22,9 +64,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/criticaldata/mcharness"
+Homepage = "https://criticaldata.github.io/mcharness/"
+Documentation = "https://github.com/criticaldata/mcharness/blob/main/docs/end-to-end-guide.md"
 Repository = "https://github.com/criticaldata/mcharness"
 Issues = "https://github.com/criticaldata/mcharness/issues"
+Changelog = "https://github.com/criticaldata/mcharness/releases"
 
 [project.scripts]
 mcharness = "mcharness.cli:main"

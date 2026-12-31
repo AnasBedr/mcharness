@@ -40,3 +40,24 @@ All automated coding agents and human contributors working in `criticaldata/mcha
 
 - Credentialed clinical cohorts (`MIMIC-IV`, full `eICU`, `Healthcare InSilico`) must run strictly on institutional MIT ORCD compute with zero outbound network (`--net --network=none`) and local open-weight models only.
 - Never commit raw clinical tables, notes, patient/stay IDs, call caches, credentials, or private screenshots. Verify exported JSONs with `mcharness check-export`.
+
+## 6. Software Release Hygiene (Exclude Manuscript Artifacts)
+
+- Keep GitHub software releases strictly focused on library code, tests, examples, and technical documentation: never bundle manuscript folders (`docs/manuscript/`) or compiled manuscript PDFs (`main.pdf`) inside software releases.
+- Maintain `docs/manuscript/ export-ignore` in `.gitattributes` so `git archive` and GitHub's auto-generated release source tarballs/zips exclude the manuscript folder, and do not attach manuscript PDFs as GitHub release assets.
+- Before publishing any release tag, verify `git archive HEAD | tar -t | grep -i manuscript` returns no matches.
+
+## 7. CRediT-AI Self-Disclosure (Commit & PR Provenance)
+
+- All coding agents assisting contributors in `criticaldata/mcharness` must disclose their mediation following **CRediT-AI** (Braun, *Nature* 657, 34–36, 2026, `https://doi.org/10.1038/d41586-026-02686-z`) anchored to the 14 ANSI/NISO Z39.104-2022 CRediT roles.
+- Whenever an AI assistant materially shapes a commit, pull request, code review, or documentation/manuscript edit (excluding passive IDE autocomplete or deterministic formatters such as `ruff`), include structured provenance trailers in the commit message or PR description:
+
+  ```text
+  AI-Model: <Model Name and Version>
+  AI-Effort: <Reasoning/Thinking Effort, e.g., Low | Medium | High | N/A>
+  AI-Interface: <Harness/Tool and Execution Mode, e.g., Google Antigravity (cloud) | Claude Code (cloud) | OpenAI Codex (cloud) | Cursor (cloud) | local vLLM>
+  AI-Role: <NISO CRediT role(s), e.g., Software, Validation, Supervision>
+  AI-Mediation: Assistance in <concise functional purpose>
+  ```
+
+- Agents never hold human CRediT authorship roles and never bear `Verification and accountability` (which is strictly `Human-only`). Clearly separate AI assistants acting as scholarly mediators from open-weight or commercial models evaluated as research objects by the harness.

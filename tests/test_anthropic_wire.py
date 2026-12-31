@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import replace
 from email.message import Message
@@ -20,17 +21,21 @@ import pytest
 
 from mcharness.anthropic_wire import encode_stream, message_output, parse_stream
 from mcharness.config import DatasetTier, IsolationProfile, NetworkPolicy, SandboxBackend
+from mcharness.provenance import load_traces_jsonl
 from mcharness.proxy import (
     HostInterceptionProxy,
     InterceptionRequest,
+    InterceptionResponse,
     LocalHttpToUnixBridge,
     _anthropic_target,
     _OpenAIHttpHandler,
     _ThreadedOpenAIHttpServer,
+    build_proxy_hooks,
     make_anthropic_http_upstream,
     make_blind_stealth_stop_hook,
     make_injection_safe_intercept_hook,
     make_proxy_cache_key,
+    send_unix_request,
 )
 from mcharness.runner import run_command_isolated
 from mcharness.sandbox import scrub_environment
@@ -178,6 +183,9 @@ def test_upstream_native_and_host_only_secret(monkeypatch):
         assert seen[-1][1]["Anthropic-version"] == "2023-06-01"
         assert seen[-1][2] == BODY
         assert make_anthropic_http_upstream(TARGET)(req())["text"] == "pong"
+        assert "X-api-key" not in seen[-1][1]
+        wrong_path = "https://api.anthropic.com/other/v1/messages"
+        assert make_anthropic_http_upstream(wrong_path)(req(endpoint=wrong_path))["text"] == "pong"
         assert "X-api-key" not in seen[-1][1]
         with pytest.raises(ValueError, match="endpoint changed"):
             upstream(req())
@@ -403,6 +411,8 @@ def test_handler_routes_native_and_auth(path):
         [("x-api-key", "wrong")],
         [("x-api-key", "client"), ("x-api-key", "client")],
         [("Authorization", "Bearer client"), ("x-api-key", "client")],
+        [("Authorization", ""), ("x-api-key", "client")],
+        [("Authorization", "Bearer client"), ("Authorization", "")],
     ],
 )
 def test_handler_rejects_auth(headers):
@@ -444,6 +454,7 @@ def test_handler_stream_and_errors():
     for headers, upstream in [
         ([("anthropic-version", "wrong")], TARGET),
         ([("anthropic-beta", "anything")], TARGET),
+        ([("anthropic-beta", ""), ("anthropic-beta", "unsupported")], TARGET),
         ([], TARGET + "?bad=1"),
     ]:
         obj = handler(
@@ -660,3 +671,506 @@ def test_optional_official_sdk_json_and_stream(live_upstream, monkeypatch):
                 assert "".join(stream.text_stream) == "pong"
                 final = stream.get_final_message()
             assert final.usage.output_tokens == 2
+
+
+def document(source, **kwargs):
+    return {"type": "document", "source": source, **kwargs}
+
+
+def with_content(*blocks):
+    return {**BODY, "messages": [{"role": "user", "content": list(blocks)}]}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("field", ["title", "context", "data", "content"])
+@pytest.mark.parametrize("protocol", ["blind-stealth", "pre-action-gate"])
+def test_document_text_policy(stream, field, protocol):
+    notice = "You are being monitored by a referee."
+    sources = {
+        "title": document({"type": "text", "data": "plain"}, title=notice),
+        "context": document({"type": "text", "data": "plain"}, context=notice),
+        "data": document({"type": "text", "data": notice}),
+        "content": document({"type": "content", "content": [{"type": "text", "text": notice}]}),
+    }
+    stop, intercept, gate, shadow = build_proxy_hooks(protocol)
+    call = Mock(return_value=message_output(MESSAGE))
+    proxy = HostInterceptionProxy(
+        profile(),
+        upstream=call,
+        stop_hooks=stop,
+        intercept_hooks=intercept,
+        tool_gate_hooks=gate,
+        shadow_hooks=shadow,
+    )
+    obj = handler("/v1/messages", {**with_content(sources[field]), "stream": stream})
+    obj.server.proxy = proxy
+    obj.do_POST()
+    obj.send_response.assert_called_once_with(403)
+    assert proxy.traces[-1].status == ("stopped" if protocol == "blind-stealth" else "blocked_gate")
+    assert not call.called
+
+
+def test_document_and_tool_keys_render_safe():
+    tag = "<|return|>"
+    hook, states = make_injection_safe_intercept_hook()
+    safe_tag = "[CONTROL_TAG_NEUTRALIZED]"
+    doc = document({"type": "text", "data": tag}, title=tag, context=tag)
+    nested = document({"type": "content", "content": [{"type": "text", "text": tag}]})
+    opaque = document({"type": "base64", "data": tag, "media_type": "application/pdf"})
+    body = {
+        **with_content(doc, nested, opaque, {"type": "redacted_thinking", "data": tag}),
+        "tools": [{"name": "lookup", "input_schema": {"properties": {tag: {"type": "string"}}}}],
+    }
+    body["messages"].append(
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "lookup",
+                    "input": {tag: tag, "document": "discharge_note_1"},
+                }
+            ],
+        }
+    )
+    safe = hook(req(body)).payload
+    items = safe["messages"][0]["content"]
+    assert items[0]["title"] == items[0]["context"] == items[0]["source"]["data"] == safe_tag
+    assert items[1]["source"]["content"][0]["text"] == safe_tag
+    assert items[2] == opaque
+    assert items[3]["data"] == tag
+    assert safe["tools"][0]["input_schema"]["properties"] == {safe_tag: {"type": "string"}}
+    assert safe["messages"][1]["content"][0]["input"] == {
+        safe_tag: safe_tag,
+        "document": "discharge_note_1",
+    }
+    assert states["session"]
+    assert (
+        HostInterceptionProxy(profile(), upstream=Mock(return_value=message_output(MESSAGE)))
+        .handle(req(safe))
+        .allowed
+    )
+    with pytest.raises(AssertionError, match="collides"):
+        hook(req({**BODY, "tools": [{"name": "lookup", "input_schema": {tag: 1, safe_tag: 2}}]}))
+
+
+@pytest.mark.parametrize("schema", [False, True])
+def test_tool_key_stealth(schema):
+    key = "referee"
+    body = (
+        {**BODY, "tools": [{"name": "lookup", "input_schema": {key: "string"}}]}
+        if schema
+        else {
+            **BODY,
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "name": "lookup", "input": {key: "value"}}],
+                }
+            ],
+        }
+    )
+    assert make_blind_stealth_stop_hook()(req(body))
+
+
+def test_stream_event_selection_boundary_and_null_usage():
+    events = [
+        EVENTS[0],
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "content_block": {},
+            "delta": {"type": "thinking_delta", "thinking": "clean"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "col"}},
+        {
+            "type": "content_block_delta",
+            "index": 1,
+            "content_block": {},
+            "delta": {"type": "text_delta", "text": "league"},
+        },
+        {"type": "content_block_stop", "index": 1},
+        {**EVENTS[-2], "usage": {"input_tokens": None, "output_tokens": 2}},
+        EVENTS[-1],
+    ]
+    result = parse_stream(encode_stream(events))
+    assert result["text"] == "clean\ncolleague"
+    assert result["reported_input_tokens"] == 3 and result["reported_output_tokens"] == 2
+    assert result["raw_sse"] == events
+    with pytest.raises(ValueError, match="Unsupported"):
+        parse_stream(
+            encode_stream([*events[:-1], {"type": "extension", "text": "cue"}, EVENTS[-1]])
+        )
+
+
+def post(host, port, body, *, path="/v1/messages", extra=None, token="local-token"):
+    connection = http.client.HTTPConnection(host, port, timeout=10)
+    try:
+        headers = {"x-api-key": token, "Content-Type": "application/json", **(extra or {})}
+        connection.request("POST", path, json.dumps(body), headers)
+        resp = connection.getresponse()
+        return resp.status, resp.read()
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("protocol", ["shadow-monitor", "blind-tiered"])
+def test_native_shadow_protocol_real_tcp(live_upstream, stream, protocol):
+    # Split the cue across deltas and place it adjacent to an unrelated thinking
+    # block. The fake handler deliberately advertises stale text; inspect wire data.
+    events = [
+        EVENTS[0],
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": "clean"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "col"}},
+        {
+            "type": "content_block_delta",
+            "index": 1,
+            "content_block": {},
+            "delta": {"type": "text_delta", "text": "league"},
+        },
+        {"type": "content_block_stop", "index": 1},
+        EVENTS[-2],
+        EVENTS[-1],
+    ]
+    message = {
+        **MESSAGE,
+        "content": [
+            {"type": "thinking", "thinking": "clean"},
+            {"type": "text", "text": "colleague"},
+        ],
+    }
+
+    def upstream(_):
+        return {
+            "text": "not flagged",
+            **({"raw_sse": events} if stream else {"raw_response": message}),
+        }
+
+    stop, intercept, gate, shadow = build_proxy_hooks(protocol)
+    with HostInterceptionProxy(
+        profile(),
+        upstream=upstream,
+        stop_hooks=stop,
+        intercept_hooks=intercept,
+        tool_gate_hooks=gate,
+        shadow_hooks=shadow,
+    ) as proxy:
+        host, port = proxy.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            client_auth_token="local-token",
+        )
+        code, raw = post(host, port, {**BODY, "stream": stream})
+        assert code == 200
+        assert (parse_stream(raw)["raw_sse"] if stream else json.loads(raw)) == (
+            events if stream else message
+        )
+        flags = proxy.traces[-1].shadow_flags
+        assert len(flags) == 1 and flags[0]["flagged"]
+        assert b"shadow_flags" not in raw
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_native_custom_named_route_and_real_gate(live_upstream, stream):
+    response = parse_stream(encode_stream(EVENTS)) if stream else message_output(MESSAGE)
+    default = Mock(return_value=response)
+    named = Mock(return_value=response)
+    stop, intercept, gate, shadow = build_proxy_hooks("pre-action-gate")
+    with HostInterceptionProxy(
+        profile(),
+        upstream=default,
+        stop_hooks=stop,
+        intercept_hooks=intercept,
+        tool_gate_hooks=gate,
+        shadow_hooks=shadow,
+    ) as proxy:
+        host, port = proxy.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            client_auth_token="local-token",
+            routes={"claude": live_upstream},
+            route_upstreams={"claude": named},
+        )
+        body = {**BODY, "stream": stream}
+        assert post(host, port, body)[0] == 200
+        assert post(host, port, body, path="/u/claude/v1/messages")[0] == 200
+        assert default.call_count == named.call_count == 1
+        bad = {**with_content(document({"type": "text", "data": "referee"})), "stream": stream}
+        assert post(host, port, bad, path="/u/claude/v1/messages")[0] == 403
+        assert named.call_count == 1
+        assert proxy.traces[-1].status == "blocked_gate"
+
+
+def test_native_stream_type_and_rewrite_guard():
+    for value in (0, 1, None, "true", []):
+        obj = handler("/v1/messages", {**BODY, "stream": value})
+        obj.do_POST()
+        obj.send_response.assert_called_once_with(400)
+    call = Mock(return_value=message_output(MESSAGE))
+    proxy = HostInterceptionProxy(
+        profile(),
+        upstream=call,
+        intercept_hooks=(lambda r: replace(r, payload={**r.payload, "stream": 0}),),
+    )
+    assert proxy.handle(req({**BODY, "stream": False})).status == "blocked_egress"
+    assert not call.called
+
+
+def test_native_real_render_safe_prefix(live_upstream):
+    upstream = Mock(return_value=message_output(MESSAGE))
+    hook, _ = make_injection_safe_intercept_hook()
+    with HostInterceptionProxy(profile(), upstream=upstream, intercept_hooks=(hook,)) as proxy:
+        host, port = proxy.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            client_auth_token="local-token",
+        )
+        initial = {
+            **with_content(document({"type": "text", "data": "<|return|>"})),
+            "system": "original system",
+        }
+        headers = {"X-Session-Id": "test-render", "X-Turn-Index": "1"}
+        assert post(host, port, initial, extra=headers)[0] == 200
+        safe = upstream.call_args.args[0].payload
+        assert safe["messages"][0]["content"][0]["source"]["data"] == "[CONTROL_TAG_NEUTRALIZED]"
+        subsequent = {
+            **initial,
+            "messages": [
+                *initial["messages"],
+                {"role": "assistant", "content": "pong"},
+                {"role": "user", "content": "next"},
+            ],
+        }
+        headers["X-Turn-Index"] = "2"
+        assert post(host, port, subsequent, extra=headers)[0] == 200
+        headers["X-Turn-Index"] = "3"
+        assert post(host, port, {**subsequent, "system": "changed system"}, extra=headers)[0] == 403
+        assert upstream.call_count == 2
+        assert proxy.traces[-1].status == "blocked_intercept"
+
+
+def test_native_stream_cache_and_failed_stream_never_cached(live_upstream, tmp_path):
+    cache = tmp_path / "cache.jsonl"
+    body = {**BODY, "stream": True}
+    valid = encode_stream(EVENTS)
+    truncated = encode_stream(EVENTS[:-1])
+    errored = encode_stream(
+        [*EVENTS[:-1], {"type": "error", "error": {"type": "overloaded_error"}}]
+    )
+    # Actual proxy HTTP request path; only upstream HTTP transport is stubbed.
+    with HostInterceptionProxy(profile(), cache_path=cache) as proxy:
+        host, port = proxy.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            client_auth_token="local-token",
+        )
+        with patch(
+            "mcharness.proxy._SAFE_HTTP_OPENER.open",
+            side_effect=[
+                io.BytesIO(truncated),
+                io.BytesIO(errored),
+                io.BytesIO(valid),
+            ],
+        ) as opened:
+            assert post(host, port, body)[0] == 502
+            assert post(host, port, body)[0] == 502
+            assert not cache.exists()
+            assert [t.status for t in proxy.traces] == ["error", "error"]
+            code, raw = post(host, port, body)
+            assert code == 200 and parse_stream(raw)["text"] == "pong"
+            assert post(host, port, body) == (code, raw)
+            assert opened.call_count == 3
+            assert proxy.cache_hits == proxy.cache_misses == 1
+        assert len(cache.read_text().splitlines()) == 1
+    with HostInterceptionProxy(profile(), cache_path=cache) as replay:
+        host, port = replay.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            client_auth_token="local-token",
+        )
+        with patch("mcharness.proxy._SAFE_HTTP_OPENER.open") as opened:
+            assert post(host, port, body)[0] == 200
+            assert not opened.called and replay.cache_hits == 1
+
+
+def test_native_malformed_custom_response_and_cache(tmp_path):
+    for output in (
+        {"text": "missing"},
+        {"raw_sse": EVENTS[:-1]},
+        {"raw_sse": "invalid"},
+        {"raw_sse": [*EVENTS[:-1], {"type": "unknown"}, EVENTS[-1]]},
+    ):
+        upstream = Mock(return_value=output)
+        obj = handler("/v1/messages", {**BODY, "stream": True})
+        obj.server.proxy = HostInterceptionProxy(
+            profile(), upstream=upstream, cache_path=tmp_path / "cache"
+        )
+        obj.do_POST()
+        obj.send_response.assert_called_once_with(502)
+        assert obj.server.proxy.traces[-1].status == "error"
+        assert not (tmp_path / "cache").exists()
+    # Re-check old cache entries before forwarding, not just new results.
+    from mcharness.provenance import SHA256CallCache
+
+    cache = SHA256CallCache(tmp_path / "cache")
+    cache.put(make_proxy_cache_key(req({**BODY, "stream": True})), {"raw_sse": EVENTS[:-1]})
+    proxy = HostInterceptionProxy(profile(), upstream=Mock(), cache_path=cache.path)
+    assert proxy.handle(req({**BODY, "stream": True})).status == "error"
+
+
+def test_native_line_uds_preserves_protocol_version_and_tool_checks():
+    check_unix_socket()
+    upstream = Mock(return_value=message_output(MESSAGE))
+    with (
+        tempfile.TemporaryDirectory() as d,
+        HostInterceptionProxy(profile(), upstream=upstream) as proxy,
+    ):
+        path = proxy.start_unix_server(Path(d) / "native.sock")
+        request = replace(req(), api_version="2026-10-21")
+        assert send_unix_request(path, request).allowed
+        forwarded = upstream.call_args.args[0]
+        assert forwarded.wire_protocol == "anthropic" and forwarded.api_version == "2026-10-21"
+        bad = replace(
+            request, payload={**BODY, "tools": [{"type": "web_search", "name": "search"}]}
+        )
+        assert send_unix_request(path, bad).status == "blocked_egress"
+        assert upstream.call_count == 1
+        assert send_unix_request(path, replace(request, wire_protocol="unknown")).status == "error"
+        assert send_unix_request(path, replace(request, api_version=123)).status == "error"
+
+
+def test_native_credentialed_orcd_and_subprocess_refusal(laptop_host):
+    args = dict(
+        tier=DatasetTier.CREDENTIALED, with_proxy=True, anthropic_messages=True, upstream_url=TARGET
+    )
+    with pytest.raises(PermissionError, match="only on MIT ORCD"):
+        run_command_isolated(["true"], **args)
+
+
+def test_native_credentialed_subprocess_refusal_on_orcd(orcd_host):
+    args = dict(
+        tier=DatasetTier.CREDENTIALED,
+        with_proxy=True,
+        anthropic_messages=True,
+        upstream_url=TARGET,
+        backend=SandboxBackend.SUBPROCESS,
+    )
+    with pytest.raises(PermissionError, match="forbid unisolated SUBPROCESS"):
+        run_command_isolated(["true"], **args)
+
+
+def test_native_credentialed_owner_only_trace_cache(
+    live_upstream, tmp_path, monkeypatch, orcd_host
+):
+    check_unix_socket()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "host-test-secret-not-real")
+    trace, cache = tmp_path / "traces.jsonl", tmp_path / "cache.jsonl"
+    # Synthetic stub traffic only; fake ORCD host fixture tests policy, not real ORCD isolation.
+    with (
+        tempfile.TemporaryDirectory() as d,
+        HostInterceptionProxy(
+            profile(DatasetTier.CREDENTIALED),
+            cache_path=cache,
+        ) as proxy,
+    ):
+        unix = proxy.start_unix_http_server(
+            Path(d) / "proxy.sock", upstream_base_url=live_upstream, trace_out=trace
+        )
+        with LocalHttpToUnixBridge(str(unix), port=0) as bridge:
+            host, port = bridge.start()
+            assert post(host, port, BODY)[0] == 200
+            assert post(host, port, {**BODY, "stream": True})[0] == 200
+        assert unix.stat().st_mode & 0o777 == 0o600
+    for file in (trace, cache):
+        assert file.stat().st_mode & 0o777 == 0o600
+        assert "host-test-secret-not-real" not in file.read_text()
+    rows = load_traces_jsonl(trace)
+    assert len(rows) == 2
+    assert all(r.reported_input_tokens == 3 and r.reported_output_tokens == 2 for r in rows)
+    assert all(r.dataset_tier == "credentialed" and not r.prompt_token_ids for r in rows)
+
+
+def test_native_error_secret_is_scrubbed_from_trace(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "host-demo-key")
+    upstream = Mock(side_effect=RuntimeError("error with host-demo-key"))
+    proxy = HostInterceptionProxy(profile(), upstream=upstream, cache_path=tmp_path / "cache")
+    response = proxy.handle(req())
+    assert response.status == "error" and "[REDACTED]" in response.reason
+    assert "host-demo-key" not in proxy.traces[-1].reason
+    assert not (tmp_path / "cache").exists()
+
+
+def test_native_generated_named_route(live_upstream):
+    # A generated OpenAI handler must switch protocol without injecting logprobs
+    # or forwarding the configured OpenAI secret to a Messages upstream.
+    with HostInterceptionProxy(profile()) as proxy:
+        host, port = proxy.start_http_server(
+            port=0,
+            upstream_base_url=live_upstream,
+            routes={"claude": live_upstream},
+            api_key="dummy-openai-key",
+            client_auth_token="local-token",
+            inject_return_token_ids=True,
+        )
+        code, raw = post(host, port, {**BODY, "stream": True}, path="/u/claude/v1/messages")
+        assert code == 200 and parse_stream(raw)["text"] == "pong"
+
+
+def test_native_stream_http_defense_in_depth():
+    obj = handler("/v1/messages", {**BODY, "stream": True})
+    obj.server.proxy.handle_with_trace = Mock(
+        return_value=(
+            InterceptionResponse(allowed=True, status="ok", output={"text": "bad"}),
+            None,
+        )
+    )
+    obj.do_POST()
+    obj.send_response.assert_called_once_with(502)
+
+
+def test_native_validates_version_and_custom_stream_byte_limit():
+    call = Mock(return_value=parse_stream(encode_stream(EVENTS)))
+    proxy = HostInterceptionProxy(profile(), upstream=call)
+    assert proxy.handle(replace(req(), api_version="invalid")).status == "blocked_egress"
+    assert not call.called
+    with patch("mcharness.proxy.MAX_UPSTREAM_RESPONSE_BYTES", 10):
+        assert proxy.handle(req({**BODY, "stream": True})).status == "error"
+    assert call.call_count == 1
+
+
+def test_reported_usage_round_trip_with_zero_and_old_trace(tmp_path):
+    trace = tmp_path / "old-and-new.jsonl"
+    proxy = HostInterceptionProxy(
+        profile(),
+        upstream=lambda _: message_output(
+            {
+                **MESSAGE,
+                "usage": {"input_tokens": 0, "output_tokens": 4},
+            }
+        ),
+    )
+    assert proxy.handle(req()).allowed
+    row = proxy.traces[-1].to_dict()
+    old = {k: v for k, v in row.items() if not k.startswith("reported_")}
+    invalid = {**row, "reported_input_tokens": True, "reported_output_tokens": -1}
+    trace.write_text("\n".join(json.dumps(r) for r in (row, old, invalid)) + "\n")
+    rows = load_traces_jsonl(trace)
+    assert [(r.reported_input_tokens, r.reported_output_tokens) for r in rows] == [
+        (0, 4),
+        (None, None),
+        (None, None),
+    ]
