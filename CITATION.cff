@@ -3,9 +3,9 @@ message: "If you use McHarness, its host interception proxy, or its provenance a
 title: "McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation"
 abstract: >-
   Zero-dependency Python 3.10+ five-wall isolation, out-of-sandbox OpenAI-compatible
-  Unix-domain-socket interception, disjoint token-identifier rendering, evaluation-awareness
-  and silent-gaming observer-stealth scrubbing, and fail-closed clinical data-use-agreement
-  provenance harness for reproducible large language model and agent evaluation across
+  Unix domain socket (UDS) interception, disjoint token-identifier rendering, evaluation-awareness
+  and silent-gaming observer-stealth scrubbing, and fail-closed clinical data use agreement (DUA)
+  provenance harness for reproducible LLM and agent evaluation across
   Apptainer, Linux Bubblewrap, Docker, and local workstations.
 type: software
 version: 0.1.0
@@ -14,7 +14,7 @@ license: MIT
 repository-code: "https://github.com/criticaldata/mcharness"
 url: "https://criticaldata.github.io/mcharness/"
 keywords:
-  - large language model evaluation
+  - LLM evaluation
   - benchmark isolation
   - evaluation awareness
   - silent gaming

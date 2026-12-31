@@ -312,7 +312,7 @@ def build_answers(
         "license": license_id,
         "fields": fields_obj,
         "keywords": [
-            "large language model evaluation",
+            "LLM evaluation",
             "benchmark isolation",
             "evaluation awareness",
             "silent gaming",
