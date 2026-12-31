@@ -11,7 +11,7 @@
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{array}
-\usepackage{xcolor}
+\usepackage[table]{xcolor}
 \usepackage{graphicx}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
@@ -35,6 +35,7 @@
 \definecolor{mutedgray}{HTML}{5E5E5E}
 \definecolor{panelbg}{HTML}{FAFAF8}
 \definecolor{tintbg}{HTML}{F4F4F1}
+\definecolor{rowstripe}{HTML}{F1F3F6}
 \definecolor{linegray}{HTML}{D8D8D4}
 \definecolor{wallblue}{HTML}{1B6CA8}
 \definecolor{wallteal}{HTML}{1F8F82}
@@ -56,6 +57,7 @@
   literate={--}{{-\kern0pt-}}2
 }
 \lstset{style=mcharnesscode}
+\renewcommand{\lstlistingname}{Code block}
 
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
@@ -277,21 +279,26 @@ Prior to building \texttt{McHarness}, we audited widely used open-source LLM and
 \caption{Architectural comparison of \texttt{McHarness} with widely used open-source LLM and agent evaluation frameworks across runtime footprint, rootless HPC isolation, host interception, observer-stealth controls, and clinical DUA safeguards.}
 \label{tab:comparison}
 \scriptsize
+\begingroup
+\setlength{\aboverulesep}{0pt}
+\setlength{\belowrulesep}{0pt}
+\setlength{\extrarowheight}{2pt}
+\renewcommand{\arraystretch}{1.28}
 \begin{tabularx}{\textwidth}{L{2.1cm} L{1.2cm} Y Y Y Y Y}
 \toprule
 \textbf{Framework}\textsuperscript{a} & \textbf{Runtime Deps} & \textbf{Rootless HPC Apptainer} & \textbf{Out-of-Sandbox UDS Proxy \& Cache} & \textbf{Token-ID Safety \& Stealth Scrub} & \textbf{Temporal Freeze \& PHI Export Gate} & \textbf{Ecosystem Role Relative to \texttt{McHarness}} \\
 \midrule
+\rowcolor{rowstripe}
 \textbf{McHarness} & \textbf{Zero} (Python stdlib) & Built-in (network-denied Apptainer and Bubblewrap, live probe) & Built-in (\texttt{0600} UDS, SHA-256 cache, hooks, media URL guard) & Built-in (control IDs \texttt{128000} to \texttt{128016}, 14-prefix env scrub) & Built-in (dual-timestamp freeze + strict PHI export gate) & Zero-dependency isolation, proxy, and DUA execution kernel. \\
-\addlinespace[3pt]
 \textbf{Inspect AI} + \textbf{ControlArena} & Multi-package Python tree & Via custom plugin (supplied by \texttt{McHarness}) & Sandbox tool remote procedure call; no default host UDS model relay & Provider logprobs; no built-in token-ID renderer & None built-in & High-level solver, scorer, and viewer bridged via plugin. \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 \textbf{Prime Intellect Verifiers} + \textbf{Renderers} & Multi-package Python tree & Custom backend needed; cloud sandboxes barred by clinical DUAs & Host relay with stop, intercept, and gate hooks & Token-ID injection safety and append-only KV prefix & Rollout branching; no EHR temporal gate or PHI scanner & Architectural inspiration; linked via \texttt{prime-rl} JSONL export. \\
-\addlinespace[3pt]
 \textbf{Harbor} & Multi-package Python tree & Singularity backend shares host network by default & Post-hoc disk verifier and trace export & Standard CLI coding-agent wrappers & None built-in & Containerized CLI coding-agent benchmark runner. \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 \textbf{EleutherAI lm-eval} & PyTorch / Hugging Face stack & Runs on SLURM unsandboxed (in-process) & None (direct in-process model calls) & Static prompt templates and log-likelihoods & None built-in & Static single-turn suite wrappable via \texttt{McHarness} CLI. \\
 \bottomrule
 \end{tabularx}
+\endgroup
 \vspace{3pt}
 \parbox{\textwidth}{\scriptsize\raggedright \textsuperscript{a}Audited open-source repositories (all permissive MIT or Apache-2.0 licenses): \href{https://github.com/criticaldata/mcharness}{\texttt{criticaldata/mcharness}}, \href{https://github.com/UKGovernmentBEIS/inspect_ai}{\texttt{UKGovernmentBEIS/inspect\_ai}}, \href{https://github.com/UKGovernmentBEIS/control-arena}{\texttt{UKGovernmentBEIS/control-arena}}, \href{https://github.com/PrimeIntellect-ai/verifiers}{\texttt{PrimeIntellect-ai/verifiers}}, \href{https://github.com/PrimeIntellect-ai/renderers}{\texttt{PrimeIntellect-ai/renderers}}, \href{https://github.com/harbor-framework/harbor}{\texttt{harbor-framework/harbor}}, and \href{https://github.com/EleutherAI/lm-evaluation-harness}{\texttt{EleutherAI/lm-evaluation-harness}}.}
 \end{table}
@@ -303,7 +310,7 @@ Prior to building \texttt{McHarness}, we audited widely used open-source LLM and
 
 \subsection{Drop-In Integration for Arbitrary External Benchmarks}
 
-To maximize utility across research communities, adopting \texttt{McHarness} requires zero edits to an existing benchmark's dataset loader, prompt wording, response parser, or scoring metrics. Any evaluation command that accepts an OpenAI-compatible base URL (via a CLI argument or standard environment variable injected automatically into the sandbox) can be wrapped in place (Listing~\ref{lst:quickstart}).
+To maximize utility across research communities, adopting \texttt{McHarness} requires zero edits to an existing benchmark's dataset loader, prompt wording, response parser, or scoring metrics. Any evaluation command that accepts an OpenAI-compatible base URL (via a CLI argument or standard environment variable injected automatically into the sandbox) can be wrapped in place (Code block~\ref{lst:quickstart}).
 
 \begin{lstlisting}[float=!htbp,caption={Project-agnostic CLI workflow wrapping an unmodified external benchmark inside a network-isolated Linux Bubblewrap sandbox with host-side UDS proxy caching, stealth scrubbing, offline trace auditing, provenance diffing, and export verification.},label={lst:quickstart}]
 # 1. Verify kernel network-namespace isolation and environment scrubbing on the host
@@ -347,19 +354,29 @@ To measure computational overhead independently of GPU generation variance, we b
 \caption{Empirically measured latency and isolation-probe overhead of core \texttt{McHarness} operations on a 6-core \texttt{aarch64} Linux host (Python 3.14.4, Bubblewrap 0.11.1; local HTTP upstream stub).}
 \label{tab:overhead}
 \footnotesize
+\begingroup
+\setlength{\aboverulesep}{0pt}
+\setlength{\belowrulesep}{0pt}
+\setlength{\extrarowheight}{2pt}
+\renewcommand{\arraystretch}{1.26}
 \begin{tabularx}{\textwidth}{Y R{1.1cm} R{1.5cm} R{2.5cm} R{1.5cm}}
 \toprule
 \textbf{Measured Operation} & \textbf{Trials} & \textbf{Median (ms)} & \textbf{IQR (ms)} & \textbf{95th Pct (ms)} \\
 \midrule
+\rowcolor{rowstripe}
 End-to-end HTTP-to-UDS bridge and host proxy live miss (blind-stealth, safe-render, upstream HTTP, cache and trace write) & 200 & 1.180 & 1.145 to 1.226 & 1.319 \\
 End-to-end HTTP-to-UDS bridge and host proxy SHA-256 disk cache hit (including trace append) & 200 & 0.773 & 0.751 to 0.813 & 0.871 \\
+\rowcolor{rowstripe}
 Disjoint token-ID 4-turn episode encoding and append-only KV-prefix verification & 200 & 0.035 & 0.035 to 0.036 & 0.041 \\
 Dual-timestamp temporal freeze verification across 1,000 ICU chart events & 200 & 0.071 & 0.070 to 0.073 & 0.079 \\
+\rowcolor{rowstripe}
 Strict PHI, clinical-identifier, and duplicate-key export scan over 401-row JSONL trace artifact & 100 & 17.678 & 17.610 to 17.730 & 17.898 \\
 Live Bubblewrap OS network-namespace isolation probe (child spawn and UDP route-denial check) & 20 & 17.128 & 16.021 to 21.356 & 28.798 \\
+\rowcolor{rowstripe}
 Live subprocess environment-scrub isolation probe (child spawn and 14-prefix env check) & 20 & 14.263 & 14.217 to 14.711 & 15.627 \\
 \bottomrule
 \end{tabularx}
+\endgroup
 \end{table}
 
 \subsection{Limitations and Operational Trade-Offs}
@@ -390,33 +407,35 @@ This work was conducted within MIT Critical Data and the DOJO research program. 
 \caption{CRediT-AI attribution table following ANSI/NISO Z39.104-2022 \cite{Brand2015CRediT} and Braun \cite{Braun2026CRediTAI}, specifying model name, version, and reasoning effort for confirmed AI-mediated contributions.}
 \label{tab:creditai}
 \scriptsize
+\begingroup
+\setlength{\aboverulesep}{0pt}
+\setlength{\belowrulesep}{0pt}
+\setlength{\extrarowheight}{2pt}
+\renewcommand{\arraystretch}{1.28}
 \begin{tabularx}{\textwidth}{L{2.4cm} L{4.5cm} Y}
 \toprule
 \textbf{CRediT role} & \textbf{Human contributor} & \textbf{Mode of AI mediation} \\
 \midrule
+\rowcolor{rowstripe}
 Conceptualization & Renato Umeton & Assistance in ideation and framing alternatives [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
-\addlinespace[3pt]
 Methodology & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez & Assistance in structural organization and methodological design [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez) \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 Software & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo & Assistance in code generation, modular refactoring, and debugging [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in code generation, modular refactoring, and debugging [Claude Opus 5.6\textsuperscript{\dag}] (Aldo Marzullo); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Alessandro Marzullo) \\
-\addlinespace[3pt]
 Validation & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Felipe Ocampo Osorio, Maximin Lange & Assistance in test suite generation and edge-case assertion design [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in test suite generation and edge-case assertion design [Claude Opus 5.6\textsuperscript{\dag}] (Aldo Marzullo); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange) \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 Resources & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Agastya Munnangi, Aldo Marzullo, Leo Anthony Celi & Assistance in containerization and compute environment specification [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in containerization and compute environment specification [Claude Opus 5.6\textsuperscript{\dag}] (Aldo Marzullo); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Agastya Munnangi, Leo Anthony Celi) \\
-\addlinespace[3pt]
 Visualization & Renato Umeton & Assistance in plotting script generation and visual layout refinement [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 Writing - original draft & Renato Umeton & Assistance in candidate prose generation and restructuring [Gemini 4 Carbon, effort: High] (Renato Umeton) \\
-\addlinespace[3pt]
 Writing - review and editing & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Alessandro Marzullo, Leo Anthony Celi & Assistance in condensation and stylistic revision [Gemini 4 Carbon, effort: High] (Renato Umeton); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Alessandro Marzullo, Leo Anthony Celi) \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 Supervision & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Assistance in review synthesis [Gemini 4 Neon, effort: High] (Renato Umeton); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi) \\
-\addlinespace[3pt]
 Project administration & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in workflow structuring and milestone coordination [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi) \\
-\addlinespace[3pt]
+\rowcolor{rowstripe}
 Verification and accountability & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Human-only \\
 \bottomrule
 \end{tabularx}
+\endgroup
 \vspace{3pt}
 \parbox{\textwidth}{\scriptsize\raggedright \textsuperscript{\dag}Reasoning effort parameter not recorded in git commit trailer; pending individual confirmation. \textsuperscript{\ddag}Individual off-repository AI-mediation attestation pending final co-author confirmation prior to public release.}
 \end{table}
