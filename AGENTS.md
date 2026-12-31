@@ -40,3 +40,9 @@ All automated coding agents and human contributors working in `criticaldata/mcha
 
 - Credentialed clinical cohorts (`MIMIC-IV`, full `eICU`, `Healthcare InSilico`) must run strictly on institutional MIT ORCD compute with zero outbound network (`--net --network=none`) and local open-weight models only.
 - Never commit raw clinical tables, notes, patient/stay IDs, call caches, credentials, or private screenshots. Verify exported JSONs with `mcharness check-export`.
+
+## 6. Software Release Hygiene (Exclude Manuscript Artifacts)
+
+- Keep GitHub software releases strictly focused on library code, tests, examples, and technical documentation: never bundle manuscript folders (`docs/manuscript/`) or compiled manuscript PDFs (`main.pdf`) inside software releases.
+- Maintain `docs/manuscript/ export-ignore` in `.gitattributes` so `git archive` and GitHub's auto-generated release source tarballs/zips exclude the manuscript folder, and do not attach manuscript PDFs as GitHub release assets.
+- Before publishing any release tag, verify `git archive HEAD | tar -t | grep -i manuscript` returns no matches.
