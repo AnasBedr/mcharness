@@ -20,6 +20,11 @@ on:
           - review_and_doi
           - review_only
           - neither
+      check_token_only:
+        description: "Only verify VALENCY_TOKEN is non-empty without calling Valency Hub"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -30,9 +35,25 @@ jobs:
     env:
       VALENCY_VERSION: v0.4.0
     steps:
+      - name: Verify VALENCY_TOKEN presence (check_token_only mode)
+        if: ${{ inputs.check_token_only }}
+        shell: bash
+        env:
+          VALENCY_TOKEN: ${{ secrets.VALENCY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VALENCY_TOKEN:-}" ]; then
+            echo "VALENCY_TOKEN_STATUS=present_and_nonempty"
+          else
+            echo "::error::VALENCY_TOKEN_STATUS=empty_or_missing"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
+        if: ${{ !inputs.check_token_only }}
 
       - name: Install valency CLI
+        if: ${{ !inputs.check_token_only }}
         shell: bash
         env:
           VALENCY_INSTALL_DIR: ${{ runner.temp }}/bin
@@ -44,6 +65,7 @@ jobs:
           "$VALENCY_INSTALL_DIR/valency" --version
 
       - name: Compute repository archive SHA-256 and stage manuscript
+        if: ${{ !inputs.check_token_only }}
         shell: bash
         run: |
           REPO_SHA256="$(git archive --format=tar.gz HEAD | sha256sum | awk '{print $1}')"
@@ -55,6 +77,7 @@ jobs:
           fi
 
       - name: Query Valency Hub catalog, build answers, dry-run, and submit draft
+        if: ${{ !inputs.check_token_only }}
         working-directory: ${{ runner.temp }}/paper
         env:
           VALENCY_TOKEN: ${{ secrets.VALENCY_TOKEN }}
