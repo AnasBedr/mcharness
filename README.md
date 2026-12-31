@@ -42,7 +42,10 @@ uvx mcharness verify-isolation --backend subprocess
 uv tool install mcharness
 # or: pipx install mcharness
 
-# Inside a Conda / Mamba environment (staged conda-forge recipe in packaging/conda-forge/meta.yaml)
+# Homebrew (macOS / Linux via MIT Critical Data tap)
+brew install criticaldata/tap/mcharness
+
+# Inside a Conda / Mamba environment (conda-forge recipe submitted in conda-forge/staged-recipes#36468)
 conda create -n mcharness python=3.12 pip -y && conda activate mcharness
 pip install mcharness
 ```
