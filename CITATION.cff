@@ -30,6 +30,10 @@ contact:
     given-names: Renato
     email: "renato.umeton@stjude.org"
     affiliation: "Office of Data Science, St. Jude Children's Research Hospital; MIT Critical Data, Massachusetts Institute of Technology; Harvard T.H. Chan School of Public Health"
+  - family-names: "Cajas Ordóñez"
+    given-names: "Sebastián Andrés"
+    email: "sebasmos@mit.edu"
+    affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
   - family-names: Celi
     given-names: "Leo Anthony"
     email: "lceli@mit.edu"
@@ -41,6 +45,7 @@ authors:
     affiliation: "Office of Data Science, St. Jude Children's Research Hospital; MIT Critical Data, Massachusetts Institute of Technology; Harvard T.H. Chan School of Public Health"
   - family-names: "Cajas Ordóñez"
     given-names: "Sebastián Andrés"
+    email: "sebasmos@mit.edu"
     affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
   - family-names: Kara
     given-names: "Kaan Alp"
@@ -80,6 +85,7 @@ preferred-citation:
       affiliation: "Office of Data Science, St. Jude Children's Research Hospital; MIT Critical Data, Massachusetts Institute of Technology; Harvard T.H. Chan School of Public Health"
     - family-names: "Cajas Ordóñez"
       given-names: "Sebastián Andrés"
+      email: "sebasmos@mit.edu"
       affiliation: "MIT Critical Data, Massachusetts Institute of Technology"
     - family-names: Kara
       given-names: "Kaan Alp"
