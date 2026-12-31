@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/mcharness-architecture.gif" alt="mcharness isolation bedrock supporting judgemaxxing (active, solid) and planned MIT Critical Data projects (DOJO, AGORA, ModaLens, ShortKit-ML, PRIMED-AI, dashed white), with animated five-wall information flow." width="900">
+  <img src="https://raw.githubusercontent.com/criticaldata/mcharness/main/assets/mcharness-architecture.gif" alt="mcharness isolation bedrock supporting judgemaxxing (active, solid) and planned MIT Critical Data projects (DOJO, AGORA, ModaLens, ShortKit-ML, PRIMED-AI, dashed white), with animated five-wall information flow." width="900">
 </p>
 
 # mcharness
