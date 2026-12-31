@@ -121,13 +121,13 @@
 \author{
   \textbf{Renato Umeton}\textsuperscript{1,2,3,*} \and
   \textbf{Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez}\textsuperscript{2,*} \and
-  \textbf{Kaan Alp Karamanlı}\textsuperscript{10} \and
-  \textbf{Agastya Munnangi}\textsuperscript{2,4} \and
-  \textbf{Aldo Marzullo}\textsuperscript{5} \and
-  \textbf{Alessandro Marzullo}\textsuperscript{2,6} \and
-  \textbf{Felipe Ocampo Osorio}\textsuperscript{2,7} \and
-  \textbf{Maximin Lange}\textsuperscript{8} \and
-  \textbf{Leo Anthony Celi}\textsuperscript{2,3,9,*}
+  \textbf{Kaan Alp Karamanlı}\textsuperscript{4} \and
+  \textbf{Agastya Munnangi}\textsuperscript{2,5} \and
+  \textbf{Aldo Marzullo}\textsuperscript{6} \and
+  \textbf{Alessandro Marzullo}\textsuperscript{2,7} \and
+  \textbf{Felipe Ocampo Osorio}\textsuperscript{2,8} \and
+  \textbf{Maximin Lange}\textsuperscript{9} \and
+  \textbf{Leo Anthony Celi}\textsuperscript{2,3,10,*}
 }
 
 \date{January 2027}
@@ -141,13 +141,13 @@
 \textsuperscript{1}Office of Data Science, St.\ Jude Children's Research Hospital, Memphis, TN, USA\\
 \textsuperscript{2}MIT Critical Data, Massachusetts Institute of Technology, Cambridge, MA, USA\\
 \textsuperscript{3}Harvard T.H.\ Chan School of Public Health, Boston, MA, USA\\
-\textsuperscript{4}Georgia State University, Atlanta, GA, USA\\
-\textsuperscript{5}Politecnico di Milano, Milan, Italy\\
-\textsuperscript{6}University of Massachusetts Amherst, Amherst, MA, USA\\
-\textsuperscript{7}Unidad de Inteligencia Artificial, Fundaci\'{o}n Valle del Lili, Cali, Colombia\\
-\textsuperscript{8}King's College London, London, United Kingdom\\
-\textsuperscript{9}Division of Pulmonary, Critical Care and Sleep Medicine, Beth Israel Deaconess Medical Center, Boston, MA, USA\\
-\textsuperscript{10}King's College London, Institute of Psychiatry, Psychology \& Neuroscience, Department of Psychosis Studies, London, United Kingdom\\[4pt]
+\textsuperscript{4}King's College London, Institute of Psychiatry, Psychology \& Neuroscience, Department of Psychosis Studies, London, United Kingdom\\
+\textsuperscript{5}Georgia State University, Atlanta, GA, USA\\
+\textsuperscript{6}Politecnico di Milano, Milan, Italy\\
+\textsuperscript{7}University of Massachusetts Amherst, Amherst, MA, USA\\
+\textsuperscript{8}Unidad de Inteligencia Artificial, Fundaci\'{o}n Valle del Lili, Cali, Colombia\\
+\textsuperscript{9}King's College London, London, United Kingdom\\
+\textsuperscript{10}Division of Pulmonary, Critical Care and Sleep Medicine, Beth Israel Deaconess Medical Center, Boston, MA, USA\\[4pt]
 \textsuperscript{*}Correspondence and repository stewardship: \href{mailto:renato.umeton@stjude.org}{renato.umeton@stjude.org}; \href{mailto:sebasmos@mit.edu}{sebasmos@mit.edu}; \href{mailto:lceli@mit.edu}{lceli@mit.edu}\\[4pt]
 \textbf{Code:} \url{https://github.com/criticaldata/mcharness}\\
 \textbf{Explainer:} \url{https://criticaldata.github.io/mcharness/}
@@ -210,7 +210,7 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \node[walltag, anchor=south west] (w3tag) at ($(w3.north west)+(0.12,0.04)$) {Step 3 (Wall 3): Host Interception Proxy};
 
 % Step 2 (Middle Left): Wall 1 (Isolated Sandbox)
-\node[box, fill=tintbg, draw=wallblue, line width=0.95pt, text width=6.2cm, anchor=north west] (w1) at (0,-4.45) {
+\node[box, fill=tintbg, draw=wallblue, line width=0.95pt, text width=6.2cm, anchor=north west] (w1) at (0,-5.00) {
   \textbf{Isolate Benchmark or Evaluated Agent}\\[2pt]
   \scriptsize
   $\bullet$ Rootless Apptainer, Bubblewrap, or Docker with network off\\
@@ -221,7 +221,7 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \node[subtag, anchor=south west] (w1tag) at ($(w1.north west)+(0.12,0.04)$) {Step 2 (Wall 1): Isolated Sandbox};
 
 % Step 4 (Middle Right): Wall 4 (Token Safety and Stealth)
-\node[box, text width=6.2cm, anchor=north west] (w4) at (8.2,-4.45) {
+\node[box, text width=6.2cm, anchor=north west] (w4) at (8.2,-5.00) {
   \textbf{Block Prompt Injection and Evaluation Cues}\\[2pt]
   \scriptsize
   $\bullet$ Separates structural control tokens from untrusted plain text\\
@@ -232,7 +232,7 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \node[walltag, anchor=south west] (w4tag) at ($(w4.north west)+(0.12,0.04)$) {Step 4 (Wall 4): Token Safety \& Stealth};
 
 % Step 5 (Bottom Full Width): Wall 5 (Provenance and Safe Export)
-\node[box, text width=14.4cm, anchor=north west] (w5) at (0,-9.35) {
+\node[box, text width=14.4cm, anchor=north west] (w5) at (0,-9.90) {
   \textbf{Verify Provenance, Clinical Time Cutoffs, and Safe Exports}\\[2pt]
   \scriptsize
   $\bullet$ Records reproducible run fingerprints, container digests, and offline trace summaries\\
@@ -242,7 +242,7 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 \node[outtag, anchor=south west] (w5tag) at ($(w5.north west)+(0.12,0.04)$) {Step 5 (Wall 5): Audit, Export Gate \& Bridges};
 
 % Compact Single-Row Legend Strip at Bottom
-\node[draw=linegray, rounded corners=2pt, fill=white, text width=14.4cm, inner sep=4.5pt, anchor=north west] (leg) at (0,-11.75) {
+\node[draw=linegray, rounded corners=2pt, fill=white, text width=14.4cm, inner sep=4.5pt, anchor=north west] (leg) at (0,-12.30) {
   \fontsize{6.3}{7.4}\selectfont
   \tikz[baseline=-0.5ex]{\node[fill=tintbg, draw=wallblue, line width=0.8pt, rounded corners=1.2pt, minimum width=8.5pt, minimum height=5.8pt, inner sep=0pt] {};}~Untrusted sandbox (Wall~1)\hfill
   \tikz[baseline=-0.5ex]{\node[fill=white, draw=inkdark, line width=0.65pt, rounded corners=1.2pt, minimum width=8.5pt, minimum height=5.8pt, inner sep=0pt] {};}~Trusted host (Walls~2 to~5)\hfill
@@ -260,8 +260,10 @@ Quantitative evaluation of foundation models has expanded from standardized sing
 % Clean non-overlapping arrows matching numbered execution lifecycle
 \draw[arr] ($(w2.south)+(0.2,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {launch check} ($(w1tag.north -| w2.south)+(0.2,0.04)$);
 \draw[arr] (w2.east) -- node[above, font=\sffamily\scriptsize, text=inkdark] {egress rules} (w3.west |- w2.east);
-\draw[udsarr] (w1.east) -- ($(w1.east)+(0.86,0)$) -- node[midway, sloped, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {private UDS} ($(w1.east)+(0.86,3.55)$) -- ($(w3.west |- w1.east)+(0,3.55)$);
-\draw[bidirarr] ($(w3.south)+(1.2,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {token guard \& stealth} ($(w4tag.north -| w3.south)+(1.2,0.04)$);
+\coordinate (udsx) at ($(w1.east)!0.5!(w3.west |- w1.east)$);
+\coordinate (udstop) at ($(w3.west)+(0,-0.45)$);
+\draw[udsarr] (w1.east) -- (udsx) -- node[midway, rotate=90, above, font=\sffamily\bfseries\scriptsize, text=wallblue] {private UDS} (udsx |- udstop) -- (udstop);
+\draw[bidirarr] ($(w3.south)+(-0.55,0)$) -- node[right, font=\sffamily\scriptsize, text=inkdark] {token guard \& stealth} ($(w4tag.north -| w3.south)+(-0.55,0.04)$);
 \draw[dasharr] ($(w1.south)+(0.6,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {run metadata} ($(w5tag.north -| w1.south)+(0.6,0.04)$);
 \draw[dasharr] (w3.east) -- ($(w3.east)+(0.44,0)$) |- ($(w5.east)+(0,0.25)$);
 \draw[dasharr] ($(w4.south)+(-0.6,0)$) -- node[right, font=\sffamily\scriptsize, text=wallteal] {immutable traces \& stealth logs} ($(w5.north -| w4.south)+(-0.6,0.02)$);
