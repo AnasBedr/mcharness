@@ -318,7 +318,7 @@ def build_answers(
             "silent gaming",
             "agent oversight",
             "host interception proxy",
-            "clinical artificial intelligence governance",
+            "clinical AI governance",
             "reproducible research software",
         ],
         "authors": authors_out,

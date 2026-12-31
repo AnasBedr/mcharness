@@ -25,7 +25,7 @@ make clean
 
 ## Reference Verification Policy
 
-Every entry in `references.bib` (33/33 entries) is extracted directly from `citation.doi.org` (per repository rule 2 in `../../AGENTS.md`):
+Every entry in `references.bib` (39/39 entries) is extracted directly from `citation.doi.org` (per repository rule 2 in `../../AGENTS.md`):
 
 ```bash
 curl -s "https://citation.doi.org/format?doi=<DOI>&style=bibtex"

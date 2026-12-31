@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use McHarness (mcharness), its host interception proxy, or its provenance and export schemas in your research or benchmarks, please cite the manuscript below."
+message: "If you use McHarness, its host interception proxy, or its provenance and export schemas in your research or benchmarks, please cite the manuscript below."
 title: "McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation"
 abstract: >-
   Zero-dependency Python 3.10+ five-wall isolation, out-of-sandbox OpenAI-compatible
@@ -20,7 +20,7 @@ keywords:
   - silent gaming
   - agent oversight
   - host interception proxy
-  - clinical artificial intelligence governance
+  - clinical AI governance
   - reproducible research software
   - high-performance computing
   - Apptainer
