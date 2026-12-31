@@ -26,7 +26,7 @@
 \expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\_\do\-}
 \hypersetup{
   pdftitle={McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation},
-  pdfauthor={Renato Umeton, Sebastian Andres Cajas Ordonez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi}
+  pdfauthor={Renato Umeton, Sebastian Andres Cajas Ordonez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi}
 }
 
 \definecolor{mitred}{HTML}{A31F34}
@@ -120,7 +120,7 @@
 \author{
   \textbf{Renato Umeton}\textsuperscript{1,2,3,*} \and
   \textbf{Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez}\textsuperscript{2,*} \and
-  \textbf{Kaan Alp Kara}\textsuperscript{2} \and
+  \textbf{Kaan Alp Karamanlı}\textsuperscript{10} \and
   \textbf{Agastya Munnangi}\textsuperscript{2,4} \and
   \textbf{Aldo Marzullo}\textsuperscript{5} \and
   \textbf{Alessandro Marzullo}\textsuperscript{2,6} \and
@@ -145,7 +145,8 @@
 \textsuperscript{6}University of Massachusetts Amherst, Amherst, MA, USA\\
 \textsuperscript{7}Unidad de Inteligencia Artificial, Fundaci\'{o}n Valle del Lili, Cali, Colombia\\
 \textsuperscript{8}King's College London, London, United Kingdom\\
-\textsuperscript{9}Division of Pulmonary, Critical Care and Sleep Medicine, Beth Israel Deaconess Medical Center, Boston, MA, USA\\[4pt]
+\textsuperscript{9}Division of Pulmonary, Critical Care and Sleep Medicine, Beth Israel Deaconess Medical Center, Boston, MA, USA\\
+\textsuperscript{10}King's College London, Institute of Psychiatry, Psychology \& Neuroscience, Department of Psychosis Studies, London, United Kingdom\\[4pt]
 \textsuperscript{*}Correspondence and repository stewardship: \href{mailto:renato.umeton@stjude.org}{renato.umeton@stjude.org}; \href{mailto:sebasmos@mit.edu}{sebasmos@mit.edu}; \href{mailto:lceli@mit.edu}{lceli@mit.edu}\\[4pt]
 \textbf{Code:} \url{https://github.com/criticaldata/mcharness}\\
 \textbf{Explainer:} \url{https://criticaldata.github.io/mcharness/}
@@ -634,8 +635,8 @@ This work was conducted within MIT Critical Data and the DOJO research program. 
 Conceptualization & Renato Umeton & Assistance in ideation and framing alternatives [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
 Methodology & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez & Assistance in structural organization and methodological design [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez)} \\
 \rowcolor{rowstripe}
-Software & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo & Assistance in code generation, modular refactoring, and debugging [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in code generation and debugging [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in code generation, modular refactoring, and debugging [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); Assistance in technical documentation drafting, standalone benchmark implementation, debugging, and integration-test design [GPT-6.2 Sol, effort: High] (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara)} \\
-Validation & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange & Assistance in test suite generation and edge-case assertion design [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in test generation and reproducing and checking fixes [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in test suite generation and edge-case assertion design [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); None (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Felipe Ocampo Osorio, Maximin Lange)} \\
+Software & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo & Assistance in code generation, modular refactoring, and debugging [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in code generation and debugging [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in code generation, modular refactoring, and debugging [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); Assistance in technical documentation drafting, standalone benchmark implementation, debugging, and integration-test design [GPT-6.2 Sol, effort: High] (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı)} \\
+Validation & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange & Assistance in test suite generation and edge-case assertion design [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in test generation and reproducing and checking fixes [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); Assistance in test suite generation and edge-case assertion design [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); None (Alessandro Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Felipe Ocampo Osorio, Maximin Lange)} \\
 \rowcolor{rowstripe}
 Resources & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Aldo Marzullo, Leo Anthony Celi & Assistance in containerization and compute environment specification [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in containerization and compute environment specification [Claude Opus 5.6, \hlpending{effort: pending\textsuperscript{\dag}}] (Aldo Marzullo); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
 Visualization & Renato Umeton & Assistance in plotting script generation and visual layout refinement [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton) \\
@@ -643,10 +644,10 @@ Visualization & Renato Umeton & Assistance in plotting script generation and vis
 Writing - original draft & Renato Umeton & Assistance in candidate prose generation and restructuring [Gemini 4 Carbon, effort: High] (Renato Umeton) \\
 Writing - review and editing & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in condensation and stylistic revision [Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
 \rowcolor{rowstripe}
-Supervision & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Assistance in review synthesis [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in pull-request review and drafting review comments [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi)} \\
+Supervision & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Assistance in review synthesis [Gemini 4 Neon, effort: High] (Renato Umeton); Assistance in pull-request review and drafting review comments [GPT-6.3 Astra, effort: Medium] (Agastya Munnangi); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi)} \\
 Project administration & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi & Assistance in workflow structuring and milestone coordination [Gemini 4 Neon, effort: High; Gemini 4 Carbon, effort: High] (Renato Umeton); \hlpending{Pending individual attestation\textsuperscript{\ddag} (Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Leo Anthony Celi)} \\
 \rowcolor{rowstripe}
-Verification and accountability & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Kara, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Human-only \\
+Verification and accountability & Renato Umeton, Sebasti\'{a}n Andr\'{e}s Cajas Ord\'{o}\~{n}ez, Kaan Alp Karamanlı, Agastya Munnangi, Aldo Marzullo, Alessandro Marzullo, Felipe Ocampo Osorio, Maximin Lange, Leo Anthony Celi & Human-only \\
 \bottomrule
 \end{tabularx}
 \endgroup
