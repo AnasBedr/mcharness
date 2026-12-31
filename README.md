@@ -137,12 +137,12 @@ mcharness render-sbatch stage3-arm-d --source mimic_iv --preemptable \
 
 ## Citation
 
-If you use `McHarness` (`mcharness`), its `HostInterceptionProxy`, its token-ID renderer, or its provenance and export verification schemas in your benchmarks, agent evaluations, clinical AI studies, or reinforcement-learning pipelines, please cite the `McHarness` manuscript ([PDF](docs/manuscript/main.pdf) · [LaTeX](docs/manuscript/main.tex) · [`CITATION.cff`](CITATION.cff)):
+If you use `McHarness`, its `HostInterceptionProxy`, its token-ID renderer, or its provenance and export verification schemas in your benchmarks, agent evaluations, clinical AI studies, or reinforcement-learning pipelines, please cite the `McHarness` manuscript ([PDF](docs/manuscript/main.pdf) · [LaTeX](docs/manuscript/main.tex) · [`CITATION.cff`](CITATION.cff)):
 
-> Umeton, R., Cajas Ordóñez, S. A., Kara, K. A., Munnangi, A., Marzullo, A., Marzullo, A., Ocampo Osorio, F., Lange, M., & Celi, L. A. (2026). *McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation*. Valency Hub / MIT Critical Data. https://github.com/criticaldata/mcharness
+> Umeton, R., Cajas Ordóñez, S. A., Kara, K. A., Munnangi, A., Marzullo, A., Marzullo, A., Ocampo Osorio, F., Lange, M., & Celi, L. A. (January 2027). *McHarness: A Zero-Dependency Isolation, Interception, and Provenance Harness for Reproducible Large Language Model and Agent Evaluation*. Valency Hub / MIT Critical Data. https://github.com/criticaldata/mcharness
 
 ```bibtex
-@misc{umeton2026mcharness,
+@misc{umeton2027mcharness,
   title        = {McHarness: A Zero-Dependency Isolation, Interception, and
                   Provenance Harness for Reproducible Large Language Model
                   and Agent Evaluation},
@@ -150,7 +150,8 @@ If you use `McHarness` (`mcharness`), its `HostInterceptionProxy`, its token-ID 
                   Kara, Kaan Alp and Munnangi, Agastya and Marzullo, Aldo and
                   Marzullo, Alessandro and Ocampo Osorio, Felipe and
                   Lange, Maximin and Celi, Leo Anthony},
-  year         = {2026},
+  year         = {2027},
+  month        = {January},
   howpublished = {Valency Hub / MIT Critical Data},
   url          = {https://github.com/criticaldata/mcharness}
 }
