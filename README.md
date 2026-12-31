@@ -6,7 +6,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/mcharness.svg)](https://pypi.org/project/mcharness/)
 [![Python 3.10+](https://img.shields.io/pypi/pyversions/mcharness.svg)](https://pypi.org/project/mcharness/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/criticaldata/mcharness/blob/main/LICENSE)
 
 **MIT Critical Data Harness — general-purpose five-wall isolation, host-side OpenAI interception, and reproducible configuration for LLM and clinical AI benchmarks.**
 
@@ -22,7 +22,7 @@ Zero runtime dependencies (Python 3.10+ stdlib only). Designed to wrap **any** L
 4. **Token-Level Injection & Observer-Stealth Isolation (`mcharness.renderer`, `mcharness.protocols`):** Structural `<|environment|>` / `<|return|>` token-ID rendering neutralizes prompt injection and guarantees append-only KV prefix reuse; environment scrubbing strips eval/referee tells so blind evaluations stay uncontaminated.
 5. **Unified Provenance, Gate 0 & Dual Export (`mcharness.provenance`, `mcharness.inspect_bridge`):** Deterministic settings fingerprints, Gate 0 temporal (`charttime <= t` AND `storetime <= t`) verification, PHI/ID & credentialed per-patient export scanning (`mcharness check-export`), offline provenance comparison and trace aggregation (`mcharness.compare_runs`, `mcharness.trace_summary`), and export to **Inspect AI** eval logs (`@sandboxenv(name="mcharness")`) or **`prime-rl`** rollout JSONL.
 
-See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](docs/mit-orcd-guide.md), the [Harness Comparison Table](docs/comparison.md), the [McHarness Manuscript (PDF)](docs/manuscript/main.pdf) ([LaTeX source](docs/manuscript/main.tex)), and the [Interactive Research & Architecture Explainer](https://criticaldata.github.io/mcharness/) ([HTML source](index.html)).
+See [Architecture](https://github.com/criticaldata/mcharness/blob/main/docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster Guide](https://github.com/criticaldata/mcharness/blob/main/docs/mit-orcd-guide.md), the [Harness Comparison Table](https://github.com/criticaldata/mcharness/blob/main/docs/comparison.md), the [McHarness Manuscript (PDF)](https://criticaldata.github.io/mcharness/docs/manuscript/main.pdf) ([LaTeX source](https://github.com/criticaldata/mcharness/blob/main/docs/manuscript/main.tex)), and the [Interactive Research & Architecture Explainer](https://criticaldata.github.io/mcharness/) ([HTML source](https://github.com/criticaldata/mcharness/blob/main/index.html)).
 
 ---
 
@@ -31,15 +31,13 @@ See [Architecture](docs/architecture.md), the [MIT IS&T & ORCD Engaging Cluster 
 `mcharness` is published on [PyPI](https://pypi.org/project/mcharness/) and requires **Python 3.10+** with **zero runtime dependencies**:
 
 ```bash
-# PyPI (pip)
-pip install mcharness
-
-# Run immediately without a persistent install (uvx)
+# Preferred: run immediately via uvx (zero persistent install)
 uvx mcharness version
 uvx mcharness verify-isolation --backend subprocess
 
-# Isolated global CLI install (uv tool or pipx)
-uv tool install mcharness
+# PyPI (pip / uv / pipx)
+pip install mcharness
+# or: uv tool install mcharness
 # or: pipx install mcharness
 
 # Homebrew (macOS / Linux via MIT Critical Data tap)
