@@ -235,6 +235,7 @@ def build_answers(
         ]
     )
     claude_roles = match_roles(["Software", "Validation", "Resources"])
+    openai_roles = match_roles(["Software", "Validation", "Supervision"])
 
     templates = ref.get("machine_templates", []) or []
 
@@ -284,21 +285,31 @@ def build_answers(
 
     ai_contributors: list[dict[str, Any]] = []
     if templates and ref.get("credit_roles"):
-        g_entry = build_ai_entry(
-            ["antigravity", "gemini", "google"],
-            ["gemini", "pro", "ultra", "4"],
-            "Google Antigravity (Gemini 4 Neon & Gemini 4 Carbon, effort: High)",
-            gemini_roles,
-        )
-        c_entry = build_ai_entry(
-            ["claude code", "claude", "anthropic"],
-            ["opus"],
-            "Claude Code (Claude Opus 5.6)",
-            claude_roles,
-        )
-        ai_contributors.append(g_entry)
-        if c_entry["template_id"] != g_entry["template_id"] or g_entry.get("display_name"):
-            ai_contributors.append(c_entry)
+        seen_tids: set[str] = set()
+        for entry in (
+            build_ai_entry(
+                ["antigravity", "gemini", "google"],
+                ["gemini", "pro", "ultra", "4"],
+                "Google Antigravity (Gemini 4 Neon & Gemini 4 Carbon, effort: High)",
+                gemini_roles,
+            ),
+            build_ai_entry(
+                ["claude code", "claude", "anthropic"],
+                ["opus"],
+                "Claude Code (Claude Opus 5.6)",
+                claude_roles,
+            ),
+            build_ai_entry(
+                ["codex", "chatgpt", "openai"],
+                ["gpt", "6"],
+                "OpenAI Codex & ChatGPT (GPT-6.3 Astra, effort: Medium; GPT-6.2 Sol, effort: High)",
+                openai_roles,
+            ),
+        ):
+            tid = str(entry["template_id"])
+            if tid not in seen_tids or entry.get("display_name"):
+                ai_contributors.append(entry)
+                seen_tids.add(tid)
 
     fields_obj: dict[str, Any] = {"primary": primary_field}
     if secondary_fields:
