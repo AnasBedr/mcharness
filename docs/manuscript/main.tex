@@ -341,9 +341,7 @@ For cluster execution on MIT ORCD Rocky Linux 8 compute nodes (running Apptainer
 
 \section{Software Verification, Operational Trade-Offs, and Limitations}
 
-\subsection{Automated Verification, Security Hardening, and Component Overhead}
-
-\texttt{McHarness} enforces a minimum 95\% combined line and branch coverage gate in CI across Python 3.10 and Python 3.12. Across all 16 standard-library modules (under 10k LOC), the offline test suite of 148 tests and 54 parameterized subtests across 20 test files executes in approximately 4.1 seconds without network or GPU dependencies, reaching 98.2\% combined line and branch coverage, with nine of the 16 modules at 100.00\% coverage.
+\subsection{Security Hardening, Component Overhead, and Automated Verification}
 
 Prior to release preparation, we conducted a five-wall adversarial security review accompanied by dedicated regression tests covering cross-boundary failure modes: symbolic-link and named-pipe refusal on cache and trace files; shell-metacharacter and newline rejection in SLURM script generation; fail-closed detection of host-proxy trace directories overlapping container mounts; read-only masking of host batch-log directories inside mounted repositories; blocking of non-inline multimodal media URLs and HTTP \texttt{3xx} redirects; duplicate-key and \texttt{NaN}/\texttt{Infinity} rejection in JSON export scanning; case-insensitive suppression of per-patient structures on credentialed exports; and fail-fast bearer-token checks prior to cache loading on shared-host TCP proxies. Live synthetic isolation probes were further executed on an interactive MIT ORCD Rocky Linux 8 compute node, confirming kernel network-namespace denial on outbound socket attempts, host-log masking, environment scrubbing, and UDS proxy bridging under both Apptainer \texttt{1.5.2} and Bubblewrap \texttt{0.4.0}.
 
@@ -378,6 +376,8 @@ Live subprocess environment-scrub isolation probe (child spawn and 14-prefix env
 \end{tabularx}
 \endgroup
 \end{table}
+
+\texttt{McHarness} enforces a minimum 95\% combined line and branch coverage gate in CI across Python 3.10 and Python 3.12. Across all 16 standard-library modules (under 10k LOC), the offline test suite of 148 tests and 54 parameterized subtests across 20 test files executes in approximately 4.1 seconds without network or GPU dependencies, reaching 98.2\% combined line and branch coverage, with nine of the 16 modules at 100.00\% coverage.
 
 \subsection{Limitations and Operational Trade-Offs}
 
